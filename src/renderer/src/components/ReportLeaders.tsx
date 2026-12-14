@@ -1,8 +1,9 @@
 import { t } from '../i18n';
+import { CountryFlag } from './CountryFlag';
 
 interface Props {
   title: string;
-  rows: Array<{ id: string; name: string; place: string; values: string[]; open: () => void }>;
+  rows: Array<{ id: string; name: string; country?: string; place: string; values: string[]; open: () => void }>;
   viewAll: () => void;
 }
 export function ReportLeaders({ title, rows, viewAll }: Props) {
@@ -38,14 +39,15 @@ export function ReportLeaders({ title, rows, viewAll }: Props) {
                 <tr key={r.id} className="er-open" onClick={r.open}>
                   <th scope="row">
                     <button
-                      className="tbl-line er-name er-name-open"
+                      className="er-name er-name-open"
                       title={[r.name, r.place].filter(Boolean).join(' · ')}
                       onClick={(e) => {
                         e.stopPropagation();
                         r.open();
                       }}
                     >
-                      {r.name}
+                      {r.country && <CountryFlag code={r.country} />}
+                      <span className="tbl-line">{r.name}</span>
                     </button>
                   </th>
                   {r.values.map((v, i) => (

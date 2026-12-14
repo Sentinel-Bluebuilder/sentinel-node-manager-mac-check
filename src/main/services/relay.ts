@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { Client } from 'ssh2';
 import { IPC, type SSHCredentials } from '../../shared/types';
 import {
-  RELAY_WG_PORT, cleanRanges, rangeText,
+  RELAY_WG_PORT, cleanRanges, rangeText, reachMessage,
   type PortRange, type RelayPortCheck, type RelayProgress, type RelayServerCheck, type RelaySetupResult, type RelayState, type RelayStatus,
 } from '../../shared/network';
 import { nodeBlockSize } from './chain';
@@ -400,12 +400,20 @@ export function useRelayFor(nodeId: string): Promise<{ ok: boolean; error?: stri
  * A local deploy that publishes the relay's address: the relay must work and carry the ports before
  * anything is paid. Any other address is none of the relay's business.
  */
-export async function relayForDeploy(host: string, block: PortRange): Promise<string | undefined> {
+export async function relayForDeploy(host: string, block: PortRange, skipPortCheck = false): Promise<string | undefined> {
   const relay = await readRelay();
   if (!relay || relay.publicIp !== host) return undefined;
   const { state } = await relayStatus();
   if (state !== 'working') throw new Error('The relay is not connected. Open the Network page and repair it, then deploy again.');
   await exclusive('A relay change', () => carry(relay, block));
+  // A tunnel that works says nothing about the firewall of the server's provider.
+  if (!skipPortCheck) {
+    const ports = Array.from({ length: block.last - block.first + 1 }, (_, i) => block.first + i);
+    const silent = async (some: number[]): Promise<number[]> =>
+      (await Promise.all(some.map(async (p) => ((await tcpProbe(host, p, 5_000)).state === 'silent' ? p : 0)))).filter(Boolean);
+    const shut = await silent(await silent(ports));
+    if (shut.length) throw new Error(`${reachMessage({ ok: false, address: host, ports, tcpBlocked: shut, udpBlocked: shut, busy: [] })} Nothing was paid.`);
+  }
   return `relay ${relay.publicIp} carries ports ${block.first}-${block.last}`;
 }
 
@@ -413,6 +421,7 @@ export async function relayForDeploy(host: string, block: PortRange): Promise<st
 export function removeRelay(opts: { login?: SSHCredentials; newHost?: string; forgetServer?: boolean } = {}): Promise<{ ok: boolean; moved: number; error?: string; serverCleaned: boolean }> {
   return exclusive('The relay removal', async () => {
     let moved = 0;
+    let serverCleaned = false;
     try {
       const relay = await mustRelay();
       const usesRelay = (node: { target: string; remoteUrl?: string }) => node.target === 'local' && node.remoteUrl === relay.publicIp;
@@ -421,7 +430,8 @@ export function removeRelay(opts: { login?: SSHCredentials; newHost?: string; fo
       if ((await listNodes()).some((node) => usesRelay(node) && !owned.has(node.id))) {
         return { ok: false, moved, serverCleaned: false, error: 'The relay is still used by other nodes on this computer. Move those nodes off the relay first.' };
       }
-      let serverCleaned = false;
+      // Asked before anything is taken down: the nodes would be left at an address nobody answers on.
+      if (users.length && !opts.newHost) throw new Error('The public address of this connection is not known. Check the internet connection, then try again.');
       if (!opts.forgetServer) {
         const creds = await loginFor(relay, opts.login);
         await withSSH(creds, (c) => runAsRoot(c, serverRemove(relay.ranges), 60_000));
@@ -440,7 +450,7 @@ export function removeRelay(opts: { login?: SSHCredentials; newHost?: string; fo
       }
       return { ok: true, moved, serverCleaned };
     } catch (err) {
-      return { ok: false, moved, serverCleaned: false, error: plainError(err) };
+      return { ok: false, moved, serverCleaned, error: plainError(err) };
     }
   });
 }

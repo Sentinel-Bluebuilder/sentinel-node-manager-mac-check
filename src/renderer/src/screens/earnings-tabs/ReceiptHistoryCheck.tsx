@@ -16,6 +16,9 @@ const status = {
   'rpc-unavailable': msg('Transaction history unavailable'),
 } satisfies Record<ReceiptVerificationNode['history'], ReturnType<typeof msg>>;
 
+const hasFeeReading = (node: ReceiptVerificationNode) =>
+  node.history === 'checked' || node.matched > 0 || node.chainOnly > 0 || node.different > 0;
+
 export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRange; end: number; nodeId?: string }) {
   const wallet = useApp((state) => state.wallet?.address);
   const request = useRef<string>();
@@ -74,14 +77,15 @@ export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRan
 
   const checked = result?.nodes.filter((node) => node.history === 'checked').length ?? 0;
   const discrepancies = result?.nodes.reduce((sum, node) => sum + node.chainOnly + node.recordOnly + node.different, 0) ?? 0;
-  const checkedFees = result?.nodes.reduce((sum, node) => sum + node.fees, 0) ?? 0;
+  const hasIssues = !!result && (checked !== result.nodes.length || discrepancies > 0);
+  const checkedFees = result?.nodes.some(hasFeeReading) ? result.nodes.reduce((sum, node) => sum + node.fees, 0) : undefined;
   const stamp = (at: number) => dateTime.format(at);
 
   return (
-    <section className="er-receipt-check" aria-label={t('Historical fee coverage')}>
-      <header>
+    <section className="card er-card er-receipt-check" aria-label={t('Historical fee coverage')}>
+      <header className="card-header er-card-h">
         <div>
-          <h3>{t('Historical fee coverage')}</h3>
+          <h2 className="card-title">{t('Historical fee coverage')}</h2>
           {progress ? <p role="status">{progress.total
             ? t('Checking node {count} of {total}', { count: count.format(Math.min(progress.checked + 1, progress.total)), total: count.format(progress.total) })
             : t('Checking receipt history…')}
@@ -96,19 +100,19 @@ export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRan
           ? <button type="button" className="btn btn-secondary btn-sm" onClick={stop}>{t('Stop check')}</button>
           : <button type="button" className="btn btn-secondary btn-sm" disabled={!wallet} onClick={() => void start()}>{t('Check receipt history')}</button>}
       </header>
-      {result && <>
+      {result && <div className="er-receipt-results">
         <p role="status">{!result.nodes.length ? t('No nodes to check')
-          : checked === result.nodes.length && !discrepancies ? t('All receipts returned for this period match the ledger.')
-            : t('Review incomplete histories and receipt differences below.')}</p>
+          : hasIssues ? t('Review incomplete histories and receipt differences below.')
+            : t('All receipts returned for this period match the ledger.')}</p>
         <p>{result.from
           ? t('{from} to {through} UTC', { from: stamp(result.from), through: stamp(result.through) })
           : t('All time through {through} UTC', { through: stamp(result.through) })}</p>
         {!!result.nodes.length && <>
           <dl className="report-facts">
             <div><dt>{t('Nodes with history checked')}</dt><dd>{count.format(checked)} / {count.format(result.nodes.length)}</dd></div>
-            <div><dt>{t('Fees in checked transactions')}</dt><dd>{fmtTokenDetail(checkedFees / 1_000_000)} tDVPN</dd></div>
+            <div><dt>{t('Fees in checked transactions')}</dt><dd>{checkedFees === undefined ? '—' : fmtTokenDetail(checkedFees / 1_000_000) + ' tDVPN'}</dd></div>
           </dl>
-          <details>
+          <details open={hasIssues}>
             <summary>{t('View results by node')}</summary>
             <ReportExport name={`receipt-check-${nodeId ?? 'fleet'}-${result.through}`} disabled={false} table={() => ({
               columns: ['node_id', 'node', 'from_utc', 'through_exclusive_utc', 'history', 'unreadable_logs', 'matched', 'missing_from_ledger', 'not_confirmed', 'different', 'fee_base_units'],
@@ -123,6 +127,7 @@ export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRan
                   <th scope="col" className="er-r">{t('Missing from ledger')}</th>
                   <th scope="col" className="er-r">{t('Stored receipts not confirmed')}</th>
                   <th scope="col" className="er-r">{t('Different receipts')}</th>
+                  <th scope="col" className="er-r">{t('Fee')} <span className="er-unit">(tDVPN)</span></th>
                 </tr></thead>
                 <tbody>{result.nodes.slice(page.rowStart, page.rowEnd).map((node) => (
                   <tr key={node.nodeId}>
@@ -134,6 +139,7 @@ export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRan
                     <td className="er-r">{count.format(node.chainOnly)}</td>
                     <td className="er-r">{count.format(node.recordOnly)}</td>
                     <td className="er-r">{count.format(node.different)}</td>
+                    <td className="er-r">{hasFeeReading(node) ? fmtTokenDetail(node.fees / 1_000_000) : '—'}</td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -141,7 +147,7 @@ export function ReceiptHistoryCheck({ range, end, nodeId }: { range: EarningsRan
             {page.pageCount > 1 && <TablePager pager={page} compact allowJump />}
           </details>
         </>}
-      </>}
+      </div>}
     </section>
   );
 }

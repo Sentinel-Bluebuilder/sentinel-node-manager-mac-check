@@ -356,7 +356,8 @@ export function shouldRetryHostCleanup(input: {
 }): boolean {
   if (input.force) return true;
   if (input.lastAttemptAt === undefined) return true; // never tried
-  return input.now - input.lastAttemptAt >= input.retryMs;
+  // A last attempt in the future: the clock was set back, and waiting for it to catch up could take days.
+  return input.now < input.lastAttemptAt || input.now - input.lastAttemptAt >= input.retryMs;
 }
 
 export { httpRpcHostAllowed } from '../../shared/rpc-url';
@@ -463,26 +464,27 @@ export function localSudoMissingError(user: string): string {
 }
 
 /**
- * "The server is gone": may the app drop a node whose removal is parked on host cleanup?
- * Only once nothing is left on chain or on the key: the removal reached 'sweep', the
- * cleanup that failed is the host one, and the node key reads empty. The firewall rules
- * and node directory stay on that server; the user has said it no longer exists.
- * Returns the reason it may not, or null.
+ * "The server is gone": what the app does with a node being removed.
+ *   finish     only the server cleanup is left and the node key is empty: drop the record now
+ *   continue   chain steps or funds are outstanding: go on with them, without the server
+ *   { refuse } the reason it cannot
+ * The firewall rules and node directory stay on that server; the user has said it no longer exists.
  *
+ * Regression (2026-12-14): this refused every stage before 'sweep', and the 'stop' stage needed the
+ * server, so a node on a terminated VPS could never be closed and its bond stayed locked.
  * Regression (G11, FS36 2026-11-08): the server was deleted after nodes.remove; the bond
  * came back and the key was swept, but the record stayed "Reconnect to finish" forever,
  * because Reconnect needs the server.
  */
-export function forgetServerBlocker(input: {
+export function forgetServerStep(input: {
+  target: 'local' | 'remote';
   removalStage?: RemovalStage;
   pendingHostCleanup: boolean;
   keyEmpty: boolean;
-}): string | null {
-  if (!input.removalStage) return 'This node is not being removed. Remove it first; the server is only needed at the very end.';
-  if (input.removalStage !== 'sweep') return `The removal is at "${input.removalStage}", not at the server-cleanup step. Let it finish the on-chain steps first.`;
-  if (!input.pendingHostCleanup) return 'The server cleanup has not failed. Let the removal finish.';
-  if (!input.keyEmpty) return 'The node key still holds funds. The app will not drop it until they are back in your wallet.';
-  return null;
+}): 'finish' | 'continue' | { refuse: string } {
+  if (input.target !== 'remote') return { refuse: 'This node runs on this computer, not on a server.' };
+  if (!input.removalStage) return { refuse: 'This node is not being removed. Remove it first.' };
+  return input.removalStage === 'sweep' && input.pendingHostCleanup && input.keyEmpty ? 'finish' : 'continue';
 }
 
 /** Why nodes.withdrawBond cannot run for a node at `stage` (null: it can). */

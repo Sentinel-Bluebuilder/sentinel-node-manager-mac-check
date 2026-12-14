@@ -1,0 +1,80 @@
+# Deploys one node on an Intel Mac with Docker Desktop (Solana devnet), pays for a session over every protocol,
+# removes the node and sends the test money back. Started by hand only. Full logs are stored encrypted.
+name: Mac node
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: devnet-wallet
+defaults:
+  run:
+    shell: bash
+jobs:
+  node:
+    runs-on: macos-15-intel
+    timeout-minutes: 200
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      EXPECT_ADDRESS: 68NZbJwoG3av458i6ktVRgvmpXoiUHxg5U1LGXSrYycY
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          mkdir "$RUNNER_TEMP/src" && git archive HEAD | tar x -C "$RUNNER_TEMP/src"
+          { echo "JOB_T0=$(date +%s)"; echo "SRC=$RUNNER_TEMP/src"; echo "TEST_KEYFILE=$RUNNER_TEMP/test-key.json"; } >> "$GITHUB_ENV"
+          gh release create "run-$GITHUB_RUN_ID" --prerelease --title "run $GITHUB_RUN_ID" --notes "Evidence and encrypted keys"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and Docker Desktop, side by side
+        timeout-minutes: 30
+        run: |
+          (cd "$SRC" && npm ci --no-audit --no-fund && npm run build && npx --no-install electron-builder --mac --dir --x64 --publish never) > "$RUNNER_TEMP/build.log" 2>&1 & BUILD=$!
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/Docker.dmg" https://desktop.docker.com/mac/main/amd64/Docker.dmg
+          sudo hdiutil attach -quiet -nobrowse "$RUNNER_TEMP/Docker.dmg"
+          sudo /Volumes/Docker/Docker.app/Contents/MacOS/install --accept-license --user="$USER"
+          D="$HOME/Library/Group Containers/group.com.docker"; mkdir -p "$D"
+          [ -f "$D/settings-store.json" ] || echo '{"AutoStart":false,"DisplayedOnboarding":true,"AnalyticsEnabled":false,"OpenUIOnStartupDisabled":true}' > "$D/settings-store.json"
+          open -a Docker
+          command -v docker || { echo /Applications/Docker.app/Contents/Resources/bin >> "$GITHUB_PATH"; export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"; }
+          until docker info > /dev/null 2>&1; do sleep 3; done
+          docker version --format '{{.Server.Platform.Name}} {{.Server.Version}}'
+          wait "$BUILD" || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: Keys and app start
+        timeout-minutes: 3
+        env:
+          TEST_KEY: ${{ secrets.TEST_KEY }}
+        run: |
+          (umask 077; printf '%s' "$TEST_KEY" > "$TEST_KEYFILE")
+          nohup bash mac/keysaver.sh > "$RUNNER_TEMP/keysaver.log" 2>&1 &
+          bash mac/app.sh start > "$RUNNER_TEMP/app-start.log" 2>&1 || { bash mac/save.sh app-start; exit 1; }
+      - name: Node image
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash mac/phase.sh image 999 node "$SRC/bin/sentinel-node-manager.js" -e program.status
+      - name: Deploy, six protocols, restarts
+        continue-on-error: true
+        timeout-minutes: 60
+        run: bash mac/phase.sh proto 999 env PROTOCOLS=wireguard,amneziawg,openvpn,v2ray,xray,hysteria2 node mac/proto.mjs tests
+      - name: Command-line client inside the app
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash mac/phase.sh bundled-client 999 node "$(find "$SRC/release" -path '*/Contents/Resources/bin/sentinel-node-manager.js' | head -1)" -e nodes.list
+      - name: Remove the node, take the bond back, return the money
+        if: always()
+        timeout-minutes: 90
+        run: |
+          [ -f "$RUNNER_TEMP/app.pid" ] || { echo 'the app never started: nothing to clean'; exit 0; }
+          kill -0 "$(cat "$RUNNER_TEMP/app.pid")" 2>/dev/null || { rm -f "$HOME/.sentinel-node-manager-solana/cli.sock"; bash mac/app.sh start; }
+          bash mac/phase.sh cleanup 999 node mac/money.mjs cleanup
+      - name: Result
+        if: always()
+        timeout-minutes: 3
+        run: |
+          rm -f "$TEST_KEYFILE"
+          cat "$RUNNER_TEMP/phases.txt"
+          bash mac/save.sh final
+          awk -F'\t' '$2 != 0 { bad = 1 } END { exit bad }' "$RUNNER_TEMP/phases.txt"

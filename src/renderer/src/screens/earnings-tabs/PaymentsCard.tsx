@@ -71,14 +71,14 @@ export function PaymentsCard({ type, answer, onExport,range,scopeId,viewAll }: {
         </p>
       ) : (
         <>
-          <table className="tbl tbl-tall er-table er-payouts">
+          <table className="tbl er-table er-payouts er-payment-rows">
             <thead>
               <tr>
                 <th scope="col" className="er-l">{t('Date & time')}</th>
                 <th scope="col" className="er-l">{t('Node')}</th>
                 <th scope="col" className="er-l">{type === 'p2p' ? t('User') : t('Provider')}</th>
                 <th scope="col" className="er-r">{t('Paid')}</th>
-                <th scope="col" className="er-r er-c-fee">{t('Fee')}</th>
+                <th scope="col" className="er-r">{t('Fee')}</th>
                 <th scope="col" className="er-r">{t('Received')}</th>
                 <th scope="col" className="er-l">{t('Transaction')}</th>
               </tr>
@@ -87,18 +87,15 @@ export function PaymentsCard({ type, answer, onExport,range,scopeId,viewAll }: {
               {visible.map((p) => (
                 <tr key={p.id}>
                   <td className="er-l">
-                    <details className="report-session"><summary><time dateTime={new Date(p.at).toISOString()}>
+                    <time dateTime={new Date(p.at).toISOString()}>
                       <span className="tbl-line">{day.format(p.at)}</span>
                       <span className="tbl-sub">{time.format(p.at)}</span>
-                    </time></summary><dl>
-                      <div><dt>{type==='p2p'?t('Channel'):t('Lease')}</dt><dd><Address address={p.position}/></dd></div>
-                      <div><dt>{t('Fee')}</dt><dd>{fmtTokenDetail(p.fee)} tDVPN</dd></div>
-                    </dl></details>
+                    </time>
                   </td>
                   <td className="er-l"><span className="tbl-line er-name" title={p.moniker}>{p.moniker}</span></td>
                   <td className="er-l">{p.payer ? <Address address={p.payer} /> : '—'}</td>
                   <td className="er-r">{fmtTokenDetail(p.paid)}</td>
-                  <td className="er-r er-c-fee">{fmtTokenDetail(p.fee)}</td>
+                  <td className="er-r">{fmtTokenDetail(p.fee)}</td>
                   <td className="er-r"><bdi dir="ltr" className="er-credit">+{fmtTokenDetail(p.net)}</bdi></td>
                   <td className="er-l"><TxLink hash={p.signature} /></td>
                 </tr>

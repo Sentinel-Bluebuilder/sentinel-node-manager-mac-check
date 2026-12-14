@@ -83,6 +83,12 @@ function HistoryTable({ events, nodeView }: { events: AppEvent[]; nodeView: bool
   return (
     <>
       <table className="tbl tbl-tall wl-ledger" aria-labelledby="wl-history-title">
+        <colgroup>
+          <col />
+          <col className="wl-date-col" />
+          {showAmount && <col className="wl-amount-col" />}
+          <col className="wl-transaction-col" />
+        </colgroup>
         <thead><tr>
           <th scope="col">{t('Activity')}</th><th scope="col">{t('Date & time')}</th>
           {showAmount && <th scope="col" className="wl-money">{t('Amount')}</th>}

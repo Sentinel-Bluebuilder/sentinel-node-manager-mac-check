@@ -116,7 +116,7 @@ import { exportEarningsTable } from './earnings-export';
 import { paymentsQuery, readPayments } from './payments';
 import { verifyReceipts } from './receipt-verification';
 import { readSubscriptions } from './subscriptions';
-import { earningsExport, earningsQuery, earningsRange, readEarnings, readEarningsMonths, readEarningsNodes, readPayouts } from './earnings';
+import { earningsExport, earningsQuery, earningsRange, readEarnings, readEarningsMonths, readEarningsNodes, readPayouts, readReceiptFees } from './earnings';
 import { getSettings, redactSettings, updateSettings } from './settings';
 import { rpcUsageToday } from './background';
 import { pollReset, pollRun, pollSet, pollShow, pollWatch } from './poll-commands';
@@ -746,6 +746,17 @@ export const MAIN_COMMANDS: MainCliCommand[] = [
       if (q.nodeId && !r.total) await requireKnownNode(q.nodeId);
       return r;
     },
+  },
+  {
+    name: 'earnings.fees',
+    group: 'earnings',
+    summary: 'Recorded protocol fees by payment type, node and time for the connected wallet.',
+    usage: 'earnings.fees [--range 24h|7d|30d|90d|all] [--nodeId <id>]',
+    args: [
+      { name: 'range', kind: 'flag', describe: '24h | 7d | 30d | 90d | all (default 30d).' },
+      { name: 'nodeId', kind: 'flag', describe: 'Only this node, including recorded earnings for an archived node.' },
+    ],
+    exec: async (p) => readReceiptFees(earningsQuery({ range: optionalFlag(p, 'range') ?? '30d', nodeId: optionalFlag(p, 'nodeId') })),
   },
   {
     name: 'earnings.verifyReceipts',
@@ -1518,7 +1529,7 @@ export const MAIN_COMMANDS: MainCliCommand[] = [
   {
     name: 'nodes.forgetServer',
     group: 'nodes',
-    summary: "Finish a removal whose server no longer exists: only once the bond and node key are back in the wallet. The server's firewall rules and node directory are not cleaned.",
+    summary: "Go on with a removal whose server no longer exists, at any stage: the node is closed and the bond and funds come back without the server. The server's firewall rules and node directory are not cleaned.",
     usage: 'nodes.forgetServer <nodeId>',
     args: [{ name: 'nodeId', kind: 'positional', required: true, describe: 'Node id.' }],
     exec: (p) => forgetServerNow(requireNodeId(p, 0)),

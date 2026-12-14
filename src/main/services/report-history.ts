@@ -13,13 +13,13 @@ function dateBoundary(value: unknown): number {
   return stamp;
 }
 
-export async function readReportHistory(input: HistoryQuery): Promise<HistoryTable> {
+export async function readReportHistory(input: HistoryQuery, now = Date.now()): Promise<HistoryTable> {
   if (!input || !['usage', 'earnings'].includes(input.report) || !Object.prototype.hasOwnProperty.call(formats, input.interval))
     throw new Error('Invalid report history.');
   const { nodeId, range } = earningsQuery(input);
   const filter = usageQuery({ range, filter: input.filter }).filter;
   if (nodeId) filter.nodeId = [nodeId];
-  const window = rangeWindow(range, Date.now(), 0);
+  const window = rangeWindow(range, now, 0);
   if (input.from !== undefined || input.through !== undefined) {
     window.start = dateBoundary(input.from);
     window.end = dateBoundary(input.through) + 86400000;

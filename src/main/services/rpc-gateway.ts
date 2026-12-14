@@ -332,8 +332,10 @@ class Server {
   /** Milliseconds until this call may go. Infinity: a running one has to finish first. */
   private waitFor(w: Waiter): number {
     if (this.inFlight >= (w.lane === 'background' ? IN_FLIGHT_BACKGROUND : w.lane === 'user' ? IN_FLIGHT_MAX : IN_FLIGHT_MAX + 4)) return Infinity;
-    const busy = this.restKind === 'busy' ? Math.max(0, this.restUntil - Date.now()) : 0;
-    const paused = Math.max(0, (this.paused.get(w.method) ?? 0) - Date.now());
+    // Longer than any rest: this computer's clock was set back since, so the rest is over.
+    const left = (until: number): number => (until - Date.now() > REST_BUSY_MAX_MS ? 0 : Math.max(0, until - Date.now()));
+    const busy = this.restKind === 'busy' ? left(this.restUntil) : 0;
+    const paused = left(this.paused.get(w.method) ?? 0);
     return Math.max(busy, paused, this.total.wait(this.factor), this.bucket(w.method)?.wait(this.factor) ?? 0);
   }
 

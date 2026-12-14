@@ -5,14 +5,14 @@
 // tree, no Go build, no buildx. Pure helpers only (no Electron, no Docker) so unit tests cover them.
 
 /** Local tag every prebuilt image file loads as (same tag on every CPU). */
-export const PREBUILT_IMAGE_TAG = 'node-manager/dvpnd:prebuilt-0.3.10';
+export const PREBUILT_IMAGE_TAG = 'node-manager/dvpnd:prebuilt-0.3.11';
 
 /** Release that carries the image files. */
 export const PREBUILT_IMAGE_RELEASE_URL =
-  'https://github.com/Sentinel-Bluebuilder/sentinel-solana-node-manager/releases/download/node-image-0.3.10';
+  'https://github.com/Sentinel-Bluebuilder/sentinel-solana-node-manager/releases/download/node-image-0.3.11';
 
 /** Daemon source the image was built from (shown in the deploy log). */
-export const PREBUILT_IMAGE_SOURCE = 'sentinel-dvpnd aa5e3fe (0.3.9 + session details and paging + provider lease check) + HNS routing layer + hnsd supervisor 0.3.8';
+export const PREBUILT_IMAGE_SOURCE = 'sentinel-dvpnd 20092cb (0.3.10 + fewest chain calls) + HNS routing layer + hnsd supervisor 0.3.8';
 
 export type ImageArch = 'amd64' | 'arm64';
 
@@ -28,14 +28,14 @@ export interface PrebuiltAsset {
 
 const ASSETS: Record<ImageArch, { file: string; sha256: string; bytes: number }> = {
   amd64: {
-    file: 'sentinel-dvpnd-image-0.3.10-linux-amd64.tar.gz',
-    sha256: 'd38a96015c5966f3405bad57af735140a7160c8d47b50e8b820cdd91af73b837',
-    bytes: 97_345_892,
+    file: 'sentinel-dvpnd-image-0.3.11-linux-amd64.tar.gz',
+    sha256: '0f007a0f71e6fe2f425b6f04e37c23d65c78d76d35ff03019957c631ca7d39e5',
+    bytes: 97_207_479,
   },
   arm64: {
-    file: 'sentinel-dvpnd-image-0.3.10-linux-arm64.tar.gz',
-    sha256: '9a49d504ad40ff103705df80ccdc7de42bac8d75948da9d5c5e28d142d1f4ba7',
-    bytes: 90_232_412,
+    file: 'sentinel-dvpnd-image-0.3.11-linux-arm64.tar.gz',
+    sha256: 'a09b50117f0153250612be24258ffc549ba1099a06f51e13bd2297941df6c270',
+    bytes: 90_095_048,
   },
 };
 

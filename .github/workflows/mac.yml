@@ -1,6 +1,7 @@
 name: Mac check
 
-# Every change to the app: build it on both kinds of Mac, open it, check the database and the key store.
+# Every change to the app: build the installer on both kinds of Mac, install it from the .dmg, open the installed
+# app, check the database and the key store.
 # Docker and nodes are not covered (GitHub's Apple silicon machines cannot run Docker).
 on:
   push:
@@ -38,7 +39,23 @@ jobs:
       - run: npm ci
       - run: npx --no-install install-electron --no
       - run: npm run build
-      - run: npx --no-install electron-builder --mac --dir --${{ matrix.arch }} --publish never
+      - run: npx --no-install electron-builder --mac dmg --${{ matrix.arch }} --publish never
+      - name: Install from the .dmg, marked as downloaded
+        run: |
+          DMG=$(ls release/*-mac-${{ matrix.arch }}.dmg)
+          hdiutil verify -quiet "$DMG"
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$DMG"
+          test -L "$RUNNER_TEMP/dmg/Applications"
+          APP=$(basename "$(ls -d "$RUNNER_TEMP"/dmg/*.app)")
+          ditto "$RUNNER_TEMP/dmg/$APP" "/Applications/$APP"
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+          xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "/Applications/$APP"
+          # Unsigned, so macOS must ask ("Open Anyway"). It must not call the app damaged.
+          spctl --assess --type execute -vv "/Applications/$APP" 2>&1 | tee "$RUNNER_TEMP/spctl.txt" || true
+          if grep -qiE 'damaged|invalid|modified' "$RUNNER_TEMP/spctl.txt"; then exit 1; fi
+          # What "Open Anyway" does for the user.
+          xattr -dr com.apple.quarantine "/Applications/$APP"
+          echo "SMOKE_APP=/Applications/$APP" >> "$GITHUB_ENV"
       - run: npm run test:smoke
       - uses: actions/upload-artifact@v4
         if: always()

@@ -2,6 +2,7 @@ import { priceProblem } from '../../../shared/price';
 import { useEffect, useId, useState } from 'react';
 import type { HostCapacity, VpnServiceType } from '../../../shared/types';
 import { fmtSpendable } from '../lib/format';
+import type { PricingUnit } from '../lib/price';
 import { useApp } from '../store/app';
 import { ProcessorIdentity } from './HardwareSnapshot';
 import { MIcon } from './MIcon';
@@ -161,33 +162,61 @@ type RateField = {
   fallback?: string;
 };
 
-export function DeploymentPricing({ rates }: { rates: RateField[] }) {
+// The form uses the fixed quote of 0.001 USD per tDVPN. Move the decimal point
+// in the input text so even the smallest billable rate converts exactly.
+function shiftPrice(value: string, places: 3 | -3): string {
+  if (value === '') return '';
+  const [mantissa, exponent = '0'] = value.toLowerCase().split('e');
+  const [whole, fraction = ''] = mantissa.replace(/^[+-]/, '').split('.');
+  const digits = whole + fraction;
+  const power = Number(exponent) + places;
+  const point = whole.length + power;
+  // Leave extreme out-of-range input to validation without expanding its exponent.
+  if (Math.abs(point) > 350) return `${mantissa}e${power}`;
+  const integer = point > 0 ? digits.padEnd(point, '0').slice(0, point) : '';
+  const decimal = ('0'.repeat(Math.max(0, -point)) + digits.slice(Math.max(0, point))).replace(/0+$/, '');
+  return (mantissa.startsWith('-') ? '-' : '') + (integer.replace(/^0+/, '') || '0') + (decimal ? '.' + decimal : '');
+}
+
+export function DeploymentPricing({ rates, unit, onUnitChange }: {
+  rates: RateField[];
+  unit: PricingUnit;
+  onUnitChange: (unit: PricingUnit) => void;
+}) {
   const group = useId();
+  const display = (tokens: string) => unit === 'USD' ? shiftPrice(tokens, -3) : tokens;
+  const quote = t('1 tDVPN = $0.001 (fixed)');
   return (
     <fieldset className="dl-prices" aria-labelledby={group}>
       <legend className="dl-section-title">
-        <span className="dl-price-title" id={group}>{t('Pricing')}</span>
-        <span className="dl-rate-currency">
-          <img src="./brand/sentinel-shield-transparent.png" alt="" />
-          {t('1 tDVPN = $0.001 (fixed)')}
+        <b id={group}>{t('Pricing')}</b>
+        <span className="dl-currency-controls">
+          {unit === 'USD' && <small className="dl-exchange-rate">{quote}</small>}
+          <span className="dl-currency-options" role="group" aria-label={t('Pricing currency')}>
+            {(['tDVPN', 'USD'] as const).map((option) => (
+              <button key={option} type="button" aria-pressed={unit === option} title={quote}
+                onClick={() => onUnitChange(option)}>{option}</button>
+            ))}
+          </span>
         </span>
       </legend>
       <div className="dl-rate-grid">
         {rates.map(({ label, value, onChange, min = '0.000001', fallback }, index) => {
           const usesFallback = fallback !== undefined && Number(value) === 0;
           const effectiveRate = usesFallback ? fallback : value;
+          const shownFallback = fallback === undefined ? undefined : display(fallback);
           return (
             <label key={label}>
               <span className="field-label">{t(label)}</span>
               <span className="dl-rate-pair">
-                <input className="field-input" type="number" step="0.000001" min={min}
-                  aria-label={t('{label} in tDVPN', { label })} aria-describedby={`${group}-unit-${index}`}
-                  placeholder={fallback} value={value} onChange={(e) => onChange(e.target.value)}
-                  aria-invalid={!!priceProblem(usesFallback ? fallback : value)} />
+                <input className="field-input" type="number" step={display('0.000001')} min={fallback === undefined ? display(min) : '0'}
+                  aria-label={t('{label} in {unit}', { label, unit })} aria-describedby={`${group}-unit-${index}`}
+                  placeholder={shownFallback} value={display(value)}
+                  onChange={(e) => onChange(unit === 'USD' ? shiftPrice(e.target.value, 3) : e.target.value)}
+                  aria-invalid={!!priceProblem(effectiveRate)} />
                 {usesFallback && <span aria-hidden="true" className="dl-rate-divider">=</span>}
-                <span className="dl-rate-unit" id={`${group}-unit-${index}`} title={usesFallback ? t('0 uses the hourly rate, {fallback} tDVPN', { fallback }) : undefined}>
-                  {usesFallback ? t('{fallback} (hourly rate)', { fallback }) : 'tDVPN'}
-                  {!priceProblem(effectiveRate) && <small className="dl-usd">{Number(Number(effectiveRate) * 0.001).toLocaleString(intlLocale(),{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:9})}</small>}
+                <span className="dl-rate-unit" id={`${group}-unit-${index}`} title={usesFallback ? t('0 uses the hourly rate, {fallback} {unit}', { fallback: shownFallback, unit }) : undefined}>
+                  {usesFallback ? t('{fallback} (hourly rate)', { fallback: `${shownFallback} ${unit}` }) : unit}
                 </span>
               </span>
             </label>
@@ -198,18 +227,23 @@ export function DeploymentPricing({ rates }: { rates: RateField[] }) {
   );
 }
 
-export function CheckRow({ icon, label, pass, children }: {
+export function CheckRow({ icon, label, pass, children, actions }: {
   icon: string;
   label: string;
   pass?: boolean;
   children: React.ReactNode;
+  actions?: React.ReactNode;
 }) {
   return (
     <li>
       <span className="dl-check-icon"><MIcon name={icon} size={17} aria-hidden /></span>
-      <div><h3>{t(label)}</h3><div className="dl-check-detail">{children}</div></div>
+      <div>
+        <h3>{t(label)}</h3>
+        <div className="dl-check-detail">{children}</div>
+        {actions && <div className="dl-check-actions">{actions}</div>}
+      </div>
       <span className={`dl-check-state ${pass === undefined ? 'pending' : pass ? 'passed' : 'attention'}`}>
-        <MIcon name={pass === undefined ? 'more_horiz' : pass ? 'check_circle' : 'error_outline'} size={16} aria-hidden />
+        <MIcon name={pass === undefined ? 'more_horiz' : pass ? 'check_circle' : 'warning'} size={16} aria-hidden />
         <span className="sr-only">{pass === undefined ? t('Unconfirmed') : pass ? t('Passed') : t('Needs attention')}</span>
       </span>
     </li>

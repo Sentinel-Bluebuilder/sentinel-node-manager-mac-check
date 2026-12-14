@@ -132,11 +132,11 @@ export function purgeNode(nodeId: string): void {
   }
 }
 
-export function history(nodeId: string, window: MetricsWindow): MetricsSample[] {
+export function history(nodeId: string, window: MetricsWindow, now = Date.now()): MetricsSample[] {
   const handle = getDB();
   if (!handle) return [];
   const windowMs = windowToMs(window);
-  const since = Date.now() - windowMs;
+  const since = now - windowMs;
   const rows = handle
     .prepare(
       `SELECT node_id, ts, peers, bytes_in, bytes_out, earnings_udvpn, chain_height, reachable, transfer_in, transfer_out

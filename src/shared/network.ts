@@ -181,22 +181,28 @@ export function judgeNetwork(f: NetworkFacts, outside?: OutsideCheck): NetworkVe
 
 /** Users cannot get in as things are: the provider blocks them or nobody outside got through, and no relay carries them. */
 export const networkBlocked = (s: NetworkStatus | null, relay: RelayStatus | null): boolean =>
-  !!s && relay?.state !== 'working' && (s.verdict.code === 'carrier' || s.outside?.state === 'closed');
+  !!s && relay?.state !== 'working' && relay?.state !== 'docker-off' && (s.verdict.code === 'carrier' || s.outside?.state === 'closed');
 
 /** Whether a node here would be unreachable with no router setting to fix it. */
 export const needsRelay = (v: NetworkVerdict): boolean => v.code === 'carrier';
 
+/** Users are known to get in without help. Anything less, and a relay that works is the better address. */
+export const networkOpen = (s: NetworkStatus): boolean => s.verdict.code === 'reachable' || s.verdict.code === 'direct';
+
 /** How users get to a node on this computer. */
 export type NodeWay = 'relay' | 'relay-down' | 'blocked' | 'direct' | 'ports' | 'other' | 'unknown';
 
-/** `host`: the address the node publishes; empty = the one a deploy would choose (the relay when the network is blocked). */
+/** `host`: the address the node publishes; empty = the one a deploy would choose (a working relay, unless users get in without it). */
 export function nodeWay(s: NetworkStatus | null, relay: RelayStatus | null, host = ''): NodeWay {
   const blocked = networkBlocked(s, null);
-  if (relay?.relay && (host === relay.relay.publicIp || (!host && blocked))) return relay.state === 'working' ? 'relay' : 'relay-down';
+  if (relay?.relay && (host === relay.relay.publicIp || (!host && (blocked || (relay.state === 'working' && !!s && !networkOpen(s)))))) {
+    // With Docker off nothing is known about the tunnel, and repairing the relay would not help.
+    return relay.state === 'working' ? 'relay' : relay.state === 'docker-off' ? 'unknown' : 'relay-down';
+  }
   if (!s) return 'unknown';
   if (host && host !== s.facts.publicIp) return 'other';
   if (blocked) return 'blocked';
-  if (s.verdict.code === 'reachable' || s.verdict.code === 'direct') return 'direct';
+  if (networkOpen(s)) return 'direct';
   return s.verdict.code === 'ports' || s.verdict.code === 'two-routers' ? 'ports' : 'unknown';
 }
 

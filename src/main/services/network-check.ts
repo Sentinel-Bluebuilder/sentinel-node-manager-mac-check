@@ -197,12 +197,25 @@ interface Reading {
   facts: Promise<NetworkFacts>;
   /** Started on the first request for it; `facts` with the rest filled in. */
   full?: Promise<NetworkFacts>;
+  /** `full`, once it is there. */
+  known?: NetworkFacts;
 }
 
 let last: Reading | undefined;
-let lastOutside: OutsideCheck | undefined;
+/** The last outside answer per port: one closed port says nothing about the node on another. */
+const outsideByPort = new Map<number, OutsideCheck>();
 let lastStatus: NetworkStatus | undefined;
 const OUTSIDE_AGAIN_MS = 10 * 60_000;
+/** After this the node checks have the network read again: the connection or the provider may have changed. */
+const STATUS_OLD_MS = 30 * 60_000;
+
+const ageMs = (iso: string): number => Date.now() - Date.parse(iso);
+
+/** What stands for the whole connection: a port that let somebody in, else the newest answer. */
+function outsideOf(publicIp: string | undefined): OutsideCheck | undefined {
+  const here = [...outsideByPort.values()].filter((o) => o.host === publicIp).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return here.find((o) => o.state === 'open') ?? here[0];
+}
 
 /** One source with its deadline; its name goes on the list when it does not answer. */
 async function ask<T>(missing: string[], what: string, ms: number, read: () => Promise<T>): Promise<T | undefined> {
@@ -278,8 +291,11 @@ export async function networkFacts(fresh = false, full = false): Promise<Network
     reading.facts.then(() => void (reading.at = Date.now()), () => void (last === reading && (last = undefined)));
   }
   const reading = last;
-  if (full) reading.full ??= reading.facts.then(gatherDetails);
-  return reading.full && full ? reading.full : reading.facts;
+  if (full) {
+    reading.full ??= reading.facts.then(gatherDetails).then((facts) => (reading.known = facts));
+    return reading.full;
+  }
+  return reading.known ?? reading.facts;
 }
 
 /** Asks computers elsewhere to connect to `port` here. The node there answers, or the app does for the moment of the check. */
@@ -287,8 +303,9 @@ export async function checkOwnPort(port: number): Promise<OutsideCheck> {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The port must be a whole number between 1024 and 65535.');
   const { publicIp } = await networkFacts();
   if (!publicIp) throw new Error('The public address of this connection is not known. Check the internet connection, then try again.');
-  lastOutside = await checkFromOutside(publicIp, port, true);
-  return lastOutside;
+  const found = await checkFromOutside(publicIp, port, true);
+  outsideByPort.set(port, found);
+  return found;
 }
 
 /** The same question for a node of the user, here or on a server. */
@@ -302,21 +319,40 @@ export async function checkNodeAddress(id: string): Promise<OutsideCheck> {
 
 export async function networkStatus(fresh = false, full = false): Promise<NetworkStatus> {
   const facts = await networkFacts(fresh, full);
-  if (fresh && lastOutside) {
-    // Asked again only when it was asked a moment ago: the services outside allow a limited number an hour.
-    if (facts.publicIp && Date.now() - Date.parse(lastOutside.at) < OUTSIDE_AGAIN_MS) await checkOwnPort(lastOutside.port);
-    else lastOutside = undefined;
+  for (const [port, o] of outsideByPort) if (o.host !== facts.publicIp) outsideByPort.delete(port);
+  const now = outsideOf(facts.publicIp);
+  if (now) {
+    const old = ageMs(now.at) >= OUTSIDE_AGAIN_MS;
+    // "Closed" is asked again when it is old, or the app would go on saying so after the router was set right.
+    // On request only what was asked a moment ago: the services outside allow a limited number an hour.
+    if (now.state === 'closed' ? fresh || old : fresh && !old) await checkOwnPort(now.port);
+    else if (fresh) outsideByPort.clear();
   }
-  const outside = lastOutside?.host === facts.publicIp ? lastOutside : undefined;
+  const outside = outsideOf(facts.publicIp);
   lastStatus = { facts, verdict: judgeNetwork(facts, outside), outside };
   return lastStatus;
 }
 
-/** From what was read last, without a new look: the node checks ask every minute. */
+let refreshing = false;
+/** Behind the node checks, which do not wait for it: their next round has the answer. */
+function refreshIfOld(port: number): void {
+  const s = lastStatus;
+  const o = outsideByPort.get(port);
+  const closedOld = o?.state === 'closed' && ageMs(o.at) >= OUTSIDE_AGAIN_MS;
+  const old = !s || ageMs(s.facts.checkedAt) >= (s.facts.online ? STATUS_OLD_MS : FRESH_MS);
+  if (refreshing || !(old || closedOld)) return;
+  refreshing = true;
+  (closedOld ? checkOwnPort(port).then(() => networkStatus()) : networkStatus())
+    .catch((err: unknown) => log.debug('network not read again', { err: (err as Error).message }))
+    .finally(() => void (refreshing = false));
+}
+
+/** From what was read last, without waiting for a new look: the node checks ask every minute. */
 export function usersBlockedAt(host: string | undefined, port: number): boolean {
+  refreshIfOld(port);
   const s = lastStatus;
   if (!s || !host || host !== s.facts.publicIp) return false;
-  const outside = lastOutside?.host === host ? lastOutside : undefined;
-  if (outside?.port === port && outside.state !== 'unknown') return outside.state === 'closed';
-  return judgeNetwork(s.facts, outside).code === 'carrier';
+  const own = outsideByPort.get(port);
+  if (own?.host === host && own.state !== 'unknown') return own.state === 'closed';
+  return judgeNetwork(s.facts, outsideOf(host)).code === 'carrier';
 }

@@ -98,6 +98,15 @@ async function rpc<T>(what: string, fn: (c: Awaited<ReturnType<typeof connection
   }, what);
 }
 
+const CLOCK_SYSVAR = 'SysvarC1ock11111111111111111111111111111111';
+
+/** The time (ms) the program itself goes by. This computer's clock may be hours off; the bond lock is not. */
+export async function readChainTime(): Promise<number> {
+  const { info } = await readAccount(CLOCK_SYSVAR);
+  if (!info || info.data.length !== 40) throw new LayoutError('The clock on chain could not be read.');
+  return Number(info.data.readBigInt64LE(32)) * 1000;
+}
+
 export interface NodeRead {
   /** Null when no account exists at the address. */
   node: ChainNode | null;

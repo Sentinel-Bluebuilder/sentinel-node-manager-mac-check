@@ -168,13 +168,18 @@
 .wl-asset-note { gap: 8px; }
 .wl-empty { padding: 22px 18px; }
 .wl-activity { min-width: 0; }
-.wl-ledger { table-layout: fixed; }
-.wl-ledger.tbl th, .wl-ledger.tbl td { text-align: center; padding-inline: 16px; }
+.wl-ledger { table-layout: fixed; --tbl-row-tall: 44px; }
+.wl-date-col, .wl-transaction-col { width: 18%; }
+.wl-amount-col { width: 23%; }
+.wl-ledger.tbl th, .wl-ledger.tbl td { text-align: center; padding-inline: 10px; }
+.wl-ledger.tbl tbody td { padding-block: 4px; }
+.wl-ledger.tbl tr > :first-child { text-align: start; padding-inline-start: 18px; }
 .wl-event-copy { min-width: 0; }
 .wl-event-copy h3, .wl-ledger time, .wl-money > span { color: var(--text); }
 .wl-ledger time, .wl-money, .wl-pager { font-variant-numeric: tabular-nums; }
 .wl-ledger small { font-size: 11px; color: var(--text-dim); }
-.wl-money small { white-space: nowrap; }
+.wl-money .tbl-line { white-space: normal; overflow-wrap: anywhere; }
+.wl-money small { white-space: nowrap; line-height: 1; }
 .wl-credit, .wl-money > .wl-credit { color: var(--green); }
 .wl-failed { color: var(--red); }
 .wl-tx-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 26px; color: var(--text-dim); }
@@ -187,9 +192,6 @@
 .wl-pager nav { color: var(--text); }
 .wl-pager nav > span { min-width: 70px; text-align: center; }
 .wl-pager nav .btn { width: 28px; height: 28px; min-height: 28px; padding: 0; }
-@container (max-width: 760px) {
-  .wl-ledger.tbl th, .wl-ledger.tbl td { padding-inline: 10px; }
-}
 @container (max-width: 600px) {
   .wl-tx-link .material-symbols-outlined { display: none; }
   .wl-page-size { margin-inline-start: 0; }

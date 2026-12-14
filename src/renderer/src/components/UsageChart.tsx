@@ -4,6 +4,7 @@ import type { EarningsBar } from '../../../shared/types';
 import type { UsageSummary } from '../../../shared/usage';
 import { inUnit, seriesColor, seriesName, unitFor, withUnit } from '../lib/usage-view';
 import { barLabel } from './EarningsChart';
+import { LegendStyleSelect, ReportChartLegend } from './ReportChartLegend';
 import { dateFormat, numberFormat, t } from '../i18n';
 
 // ─── Usage over time ───
@@ -34,10 +35,7 @@ export function UsageChart({ summary, nodeName, height = 220, note }: Props) {
   const plot = unitFor(measure, best ? sum(best.values) : 0);
   const data = useMemo(() => bars.map((b) => ({ ...b, ...Object.fromEntries(keys.map((_, i) => [`v${i}`, b.values[i] / plot.size])) })), [bars, keys, plot.size]);
   const anyGap = bars.some((b) => b.gap && sum(b.values) > 0);
-  // Each category takes the same width. Shade only complete, empty buckets before the first record.
   const firstAt = summary.firstAt;
-  const firstRecordedBucket = firstAt === undefined ? 0 : bars.findIndex(b => b.end > firstAt || sum(b.values) > 0);
-  const unrecordedShare = firstRecordedBucket > 0 ? firstRecordedBucket / bars.length : 0;
   const axisTime = bucket === 'hour' ? clock : dayShort;
   const color = (i: number): string => seriesColor(split, keys[i], i);
   const name = (key: string): string => seriesName(split, key, nodeName);
@@ -53,22 +51,19 @@ export function UsageChart({ summary, nodeName, height = 220, note }: Props) {
   const per = bucket === 'hour' ? t('{unit} per hour', { unit: plot.name }) : bucket === 'day' ? t('{unit} per day', { unit: plot.name }) : t('{unit} per week', { unit: plot.name });
   return (
     <div className="er-chart">
-      <dl className="er-chart-summary">
-        {keys.map((k, i) => (
-          <div key={k}>
-            <dt title={name(k)}><i style={{ background: color(i) }} />{name(k)}</dt>
-            <dd>{withUnit(totals[i], unit)}</dd>
-          </div>
-        ))}
-      </dl>
+      <ReportChartLegend
+        entries={keys.map((key, i) => ({
+          id: key, label: name(key), color: color(i), value: <>{inUnit(totals[i], unit)} <small>{unit.name}</small></>,
+        }))}
+        peak={best && {
+          id: 'peak', label: bucket === 'hour' ? t('Best hour') : bucket === 'day' ? t('Best day') : t('Best week'),
+          value: <>{withUnit(sum(best.values), unit)} <small>{barLabel(best, bucket)}</small></>,
+        }}
+      />
       <div style={{ width: '100%', height }} role="img" aria-label={measure === 'data' ? t('Data served over time') : t('Connected time over time')}>
         <ResponsiveContainer>
           <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="18%">
             <defs>
-              {unrecordedShare > 0 && <linearGradient id={`${id}-coverage`}>
-                <stop offset={unrecordedShare} stopColor="var(--text-dim)" stopOpacity={0.08} />
-                <stop offset={unrecordedShare} stopColor="var(--text-dim)" stopOpacity={0} />
-              </linearGradient>}
               {keys.map((k, i) => (
                 // Striped: part of this bar moved earlier, while the app was not reading the node.
                 <pattern key={k} id={`${id}-gap-${i}`} width={6} height={6} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
@@ -77,8 +72,7 @@ export function UsageChart({ summary, nodeName, height = 220, note }: Props) {
                 </pattern>
               ))}
             </defs>
-            <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 5"
-              fill={unrecordedShare ? `url(#${id}-coverage)` : 'none'} />
+            <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 5" />
             <XAxis dataKey="start" tickFormatter={(v: number) => axisTime.format(v)} minTickGap={28} tickMargin={6}
               tick={{ fontSize: 11, fill: 'var(--text-dim)' }} tickLine={false} axisLine={{ stroke: 'var(--border)' }} />
             <YAxis width={52} allowDecimals tickFormatter={(v: number) => axisAmount.format(v)}
@@ -86,7 +80,7 @@ export function UsageChart({ summary, nodeName, height = 220, note }: Props) {
             <Tooltip cursor={{ fill: 'var(--bg-card-hover)' }} isAnimationActive={false} content={({ active, payload }) => {
               const bar = payload?.[0]?.payload as EarningsBar | undefined;
               if (!active || !bar) return null;
-              if (firstAt !== undefined && unrecordedShare > 0 && bar.start < bars[firstRecordedBucket].start) {
+              if (firstAt !== undefined && bar.end <= firstAt && sum(bar.values) === 0) {
                 return <div className="node-history-tooltip"><strong>{barLabel(bar, bucket)}</strong>
                   <span>{t('Tracked since {date}', { date: dayShort.format(firstAt) })}</span></div>;
               }
@@ -112,6 +106,7 @@ export function UsageChart({ summary, nodeName, height = 220, note }: Props) {
         {per}
         {anyGap && <><i className="er-hatch" aria-hidden />{t('Striped bars include data from while the app was closed.')}</>}
         {note && <span className="er-chart-note">{note}</span>}
+        <LegendStyleSelect />
       </p>
     </div>
   );

@@ -8,8 +8,8 @@ import { type Msg, msg, numberFormat, t } from '../i18n';
 
 export const PAID_BY_LABEL: Record<PaidBy, Msg> = {
   subscription: msg('Subscriptions'),
-  gb: msg('Peer-to-peer, per GB'),
-  hour: msg('Peer-to-peer, per hour'),
+  gb: msg('P2P (per GB)'),
+  hour: msg('P2P (hourly)'),
   unknown: msg('Not reported'),
 };
 

@@ -117,6 +117,8 @@ export interface DeployedNode {
    * through the removal steps" while every retry failed.
    */
   removalError?: { stage: RemovalStage; message: string; at: number };
+  /** The user said this node's server no longer exists: its removal goes on without it. Cleared by a Reconnect that works. */
+  serverGone?: boolean;
   /** HNS resolver: `[handshake_dns] enabled` in the node config (the daemon runs hnsd). */
   handshakeDns?: boolean;
   /** Why hnsd is not running although `handshakeDns` is on (cleared once it runs). */
@@ -892,9 +894,31 @@ export interface EarningsBar {
   gap: boolean;
 }
 
+/** Amounts in display tDVPN from recorded receipts. */
+export interface ReceiptAmounts {
+  count: number;
+  paid: number;
+  fee: number;
+  net: number;
+}
+
+export interface ReceiptTotals extends ReceiptAmounts {
+  nodes: number;
+  gaps: { inPeriod: number; undated: number };
+}
+
+export interface ReceiptFeeReport {
+  receipts: ReceiptTotals;
+  bucket: EarningsBucket;
+  keys: Array<'p2p' | 'subscription' | 'unknown'>;
+  bars: EarningsBar[];
+  byPayment: Array<ReceiptAmounts & { type: ReceiptFeeReport['keys'][number] }>;
+  byNode: Array<ReceiptAmounts & { nodeId: string; moniker: string; removedAt?: number }>;
+}
+
 export interface EarningsSummary {
   /** Recorded payment events in the selected block-time window. Amounts in tDVPN. */
-  receipts?: { count: number; paid: number; fee: number; net: number; nodes: number; gaps: { inPeriod: number; undated: number } };
+  receipts?: ReceiptTotals;
   /** Counts of nodes whose all-time ledger and receipt amounts agree to the base unit. */
   receiptReconciliation?: { matchedNodes: number; nodes: number };
   range: EarningsRange;
@@ -1137,6 +1161,7 @@ export const IPC = {
   EARNINGS_MONTHS: 'earnings:months',
   EARNINGS_EXPORT: 'earnings:export',
   EARNINGS_PAYMENTS: 'earnings:payments',
+  EARNINGS_FEES: 'earnings:fees',
   EARNINGS_VERIFY_RECEIPTS: 'earnings:verifyReceipts',
   EARNINGS_CANCEL_RECEIPT_CHECK: 'earnings:cancelReceiptCheck',
   EARNINGS_RECEIPT_CHECK_PROGRESS: 'earnings:receiptCheckProgress',

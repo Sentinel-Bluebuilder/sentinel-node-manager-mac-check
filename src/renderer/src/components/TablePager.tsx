@@ -55,7 +55,7 @@ export function TablePager({ pager, allowJump = false, compact = false }: { page
   return (
     <div
       className="flex items-center justify-between gap-4 flex-wrap"
-      style={{ padding: '10px 16px', borderTop: '1px solid var(--border)' }}
+      style={{ padding: 'var(--table-pager-padding, 10px 16px)', borderTop: '1px solid var(--border)' }}
     >
       {(!compact || pageCount > 1) && <span className="text-[12px]" style={{ color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
         {/* One page: each table already shows its count at the top. */}

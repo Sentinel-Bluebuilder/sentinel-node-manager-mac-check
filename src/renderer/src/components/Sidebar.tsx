@@ -58,7 +58,7 @@ export function Sidebar() {
   }, [wallet?.address]);
 
   // One message per start, when a node here is affected and the page does not say it itself; the triangle stays.
-  const strandedNode = useApp((s) => blocked && s.nodes.some((n) => n.target === 'local' && n.status === 'online' && !n.removalStage));
+  const strandedNode = useApp((s) => s.nodes.some((n) => n.target === 'local' && !n.removalStage && s.liveStatuses[n.id]?.usersBlocked));
   const told = useRef(false);
   useEffect(() => {
     if (!strandedNode || told.current) return;
@@ -67,7 +67,13 @@ export function Sidebar() {
     pushToast({ tone: 'warn', title: t('Users cannot reach your local node'), body: t('This network lets nobody in. Open Network to fix it.') });
   }, [strandedNode, pushToast, route.name]);
 
-  // The node checks notice a relay that goes or comes back.
+  // The node checks notice a network that opens or closes, and a relay that goes or comes back.
+  const strandedWas = useRef(strandedNode);
+  useEffect(() => {
+    if (strandedWas.current === strandedNode) return;
+    strandedWas.current = strandedNode;
+    readNetwork().catch((err: unknown) => console.warn('network not read', err));
+  }, [strandedNode]);
   const relayWas = useRef(relayDown);
   useEffect(() => {
     if (relayWas.current === relayDown) return;

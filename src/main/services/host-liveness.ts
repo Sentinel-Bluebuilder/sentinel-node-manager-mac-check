@@ -34,7 +34,7 @@ export function hostDownNow(host: string | undefined): HostDown | undefined {
   if (!host) return undefined;
   const h = hostsDown.get(host);
   if (!h) return undefined;
-  if (Date.now() - h.at > HOST_DOWN_TTL_MS) return undefined; // stale: probe again (kept until noteHostUp)
+  if (Math.abs(Date.now() - h.at) > HOST_DOWN_TTL_MS) return undefined; // stale: probe again (kept until noteHostUp)
   return h;
 }
 
@@ -144,21 +144,47 @@ export async function portAnswers(host: string, port: number, ms = PORT_PROBE_TI
 }
 
 /**
- * What a server node's ports say when SSH cannot be used (no login, or the login failed):
- *   node-up     the node's own port accepts a connection
- *   node-down   the server is on (its SSH port answers) but the node is not
- *   server-down neither answers
- *   unknown     the server is on and the app does not know the node's port
- * The node port is asked twice: one lost connection must not mark a node down. A silent port says
- * nothing about the OTHER nodes on that server, so only 'server-down' may be remembered per host.
+ * Whether an SSH server greets at host:port. An accepted connection alone proves nothing: proxies,
+ * VPNs and some providers accept for an address with no server behind it.
  */
-export async function probePorts(
-  o: { host: string; nodePort?: number; sshPort?: number },
-  ask: (host: string, port: number) => Promise<boolean> = portAnswers,
-): Promise<'node-up' | 'node-down' | 'server-down' | 'unknown'> {
-  if (o.nodePort && ((await ask(o.host, o.nodePort)) || (await ask(o.host, o.nodePort)))) return 'node-up';
-  if (await ask(o.host, o.sshPort || 22)) return o.nodePort ? 'node-down' : 'unknown';
-  return 'server-down';
+export function sshGreets(host: string, port: number, ms = 10_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    let heard = '';
+    const socket = net.connect({ host, port });
+    const finish = (greets: boolean, why?: string): void => {
+      clearTimeout(timer);
+      socket.destroy();
+      if (!greets) log.debug('no SSH greeting', { host, port, why });
+      resolve(greets);
+    };
+    const timer = setTimeout(() => finish(false, `no greeting in ${Math.round(ms / 1000)} s`), ms);
+    socket.on('data', (chunk: Buffer) => {
+      heard += chunk.toString('latin1');
+      // A server may send other lines before its version line (RFC 4253, 4.2).
+      if (/(^|\n)SSH-/.test(heard)) finish(true);
+      else if (heard.length > 8_192) finish(false, 'not SSH');
+    });
+    socket.once('error', (err) => finish(false, err.message));
+    socket.on('error', () => undefined); // a destroyed socket may report once more
+    socket.once('end', () => finish(false, 'connection closed'));
+  });
+}
+
+/**
+ * Is the server of a node that is being removed gone? Yes when the node's own page does not load and
+ * nothing greets on the SSH port, each asked twice. The caller makes sure this computer is online.
+ * Regression (2026-12-14): a terminated VPS whose address still accepted connections would hold the removal at "stop".
+ */
+export async function serverLooksGone(
+  o: { host: string; nodePort?: number; sshPort?: number; tlsSha256?: string },
+  pageLoads: (host: string, port: number, ms?: number, tlsSha256?: string) => Promise<boolean> = nodePageLoads,
+  greets: (host: string, port: number) => Promise<boolean> = sshGreets,
+): Promise<boolean> {
+  for (let i = 0; i < 2; i += 1) {
+    if (o.nodePort && (await pageLoads(o.host, o.nodePort, undefined, o.tlsSha256))) return false;
+    if (await greets(o.host, o.sshPort || 22)) return false;
+  }
+  return true;
 }
 
 // ─── This computer's own connection ───
@@ -172,7 +198,7 @@ export function noteInternetSeen(): void {
 }
 
 export function internetSeenRecently(): boolean {
-  return Date.now() - internetSeenAt < INTERNET_SEEN_TTL_MS;
+  return Math.abs(Date.now() - internetSeenAt) < INTERNET_SEEN_TTL_MS;
 }
 
 /** An RPC that refused or throttled the request still proves this computer is online. */

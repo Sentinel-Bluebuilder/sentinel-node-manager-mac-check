@@ -87,6 +87,8 @@ async function start(j: Job, now: number): Promise<JobRun> {
 function tick(): void {
   if (!online()) return;
   const now = Date.now();
+  // The clock was set back (a wrong start-up time corrected, say): without this nothing would run until it caught up.
+  for (const j of jobs.values()) j.last = Math.min(j.last, now);
   const left = (j: Job): number => j.last + everyMs(j.name) * j.stretch - now;
   const idle = [...jobs.values()].filter((j) => !j.busy);
   if (!idle.some((j) => left(j) <= 0)) return;

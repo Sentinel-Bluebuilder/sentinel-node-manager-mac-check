@@ -27,6 +27,7 @@ import {
   type EarningsQuery,
   type EarningsRange,
   type EarningsSummary,
+  type ReceiptFeeReport,
   type ReceiptVerification,
   type ReceiptCheckProgress,
   type Payout,
@@ -247,8 +248,8 @@ const api = {
     withdrawBond: (id: string): Promise<{ ok: boolean; error?: string }> =>
       invoke(IPC.NODES_WITHDRAW_BOND, id),
     retryRemoval: (id: string): Promise<{ ok: boolean; error?: string }> => invoke(IPC.NODES_RETRY_REMOVAL, id),
-    /** Finish a removal whose server no longer exists (bond + key already home). */
-    forgetServer: (id: string): Promise<{ ok: boolean; error?: string }> =>
+    /** Go on with a removal whose server no longer exists. `continues`: chain steps are still to come. */
+    forgetServer: (id: string): Promise<{ ok: boolean; continues?: boolean; error?: string }> =>
       invoke(IPC.NODES_FORGET_SERVER, id),
     /** `clientOn: 'here'` runs the paying client on this machine (a real outside client for a remote node). */
     test: (id: string, opts?: { clientOn?: 'host' | 'here' }): Promise<NodeTestResult> => invoke(IPC.NODES_TEST, id, opts),
@@ -299,6 +300,8 @@ const api = {
     payouts: (range: EarningsRange, nodeId?: string, endAt?: number): Promise<Payout[]> => invoke(IPC.EARNINGS_PAYOUTS, range, nodeId, endAt),
     months: (nodeId?: string): Promise<EarningsMonth[]> => invoke(IPC.EARNINGS_MONTHS, nodeId),
     payments: (q: PaymentsQuery, endAt?: number): Promise<PaymentsAnswer> => invoke(IPC.EARNINGS_PAYMENTS, q, endAt),
+    fees: (q: Pick<EarningsQuery, 'range' | 'nodeId'>, endAt: number): Promise<ReceiptFeeReport | null> =>
+      invoke(IPC.EARNINGS_FEES, q, endAt),
     verifyReceipts: (q: Pick<EarningsQuery, 'range' | 'nodeId'>, endAt: number, id: string, wallet: string): Promise<ReceiptVerification | null> =>
       invoke(IPC.EARNINGS_VERIFY_RECEIPTS, q, endAt, id, wallet),
     cancelReceiptCheck: (id: string): Promise<void> => invoke(IPC.EARNINGS_CANCEL_RECEIPT_CHECK, id),

@@ -343,6 +343,7 @@ async function linkRecovered(old: DeployedNode, home: string, creds: SSHCredenti
     ...(current.removalStage ? { status: current.status, registeredOnChain: current.registeredOnChain } : {}),
   };
   delete linked.needsServer;
+  delete linked.serverGone;
   rememberSSH(home, creds);
   store.nodes = store.nodes.map((n) => (n.id === old.id ? linked : n));
   if (home !== old.id) {

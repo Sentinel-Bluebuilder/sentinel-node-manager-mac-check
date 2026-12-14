@@ -12,10 +12,10 @@ const clock = dateFormat({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' 
 const dayShort = dateFormat({ day: 'numeric', month: 'short' });
 const whole = numberFormat({ maximumFractionDigits: 0 });
 
-export const RETURNING = 'var(--series-1)';
-export const FRESH = 'var(--series-2)';
+const RETURNING = 'var(--series-1)';
+const FRESH = 'var(--series-2)';
 
-export function UsersChart({ people, bucket, height = 180 }: { people: UsagePeople; bucket: EarningsBucket; height?: number }) {
+export function UsersChart({ people, bucket, height = 180, showLegend = false }: { people: UsagePeople; bucket: EarningsBucket; height?: number; showLegend?: boolean }) {
   const { bars } = people;
   if (people.users === 0) {
     return <div className="er-chart-empty" style={{ height: height + 24 }}>{people.unnamed > 0 ? t('The nodes did not report who the users are.') : t('Nobody was connected in this range.')}</div>;
@@ -51,9 +51,13 @@ export function UsersChart({ people, bucket, height = 180 }: { people: UsagePeop
           </BarChart>
         </ResponsiveContainer>
       </div>
-      <p className="er-chart-caption">
-        {bucket === 'hour' ? t('Users per hour') : bucket === 'day' ? t('Users per day') : t('Users per week')}
-      </p>
+      <div className={showLegend ? 'us-trend-caption' : undefined}>
+        <p className="er-chart-caption">{bucket === 'hour' ? t('Users per hour') : bucket === 'day' ? t('Users per day') : t('Users per week')}</p>
+        {showLegend && <ul className="us-trend-key">
+          <li><i aria-hidden="true" style={{ background: FRESH }} />{t('New')}</li>
+          <li><i aria-hidden="true" style={{ background: RETURNING }} />{t('Returning')}</li>
+        </ul>}
+      </div>
     </div>
   );
 }

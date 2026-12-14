@@ -19,6 +19,9 @@ import {
   type EarningsQuery,
   type EarningsRange,
   type EarningsSummary,
+  type ReceiptAmounts,
+  type ReceiptFeeReport,
+  type ReceiptTotals,
   type NodeDeployTarget,
   type Payout,
   type PayoutKind,
@@ -762,6 +765,74 @@ export const emptyEarningsSummary = (range: EarningsRange, now = Date.now()): Ea
   range, start: now, end: now, bucket: 'day', keys: [], bars: [], earned: 0, bytes: 0, paid: 0, payouts: 0, lifetime: 0,
 });
 
+const RECEIPT_AMOUNTS = 'COUNT(*) count, COALESCE(SUM(p.paid), 0) paid, COALESCE(SUM(p.fee), 0) fee, COALESCE(SUM(p.net), 0) net';
+const RECEIPT_TYPE = "CASE WHEN p.type IN ('p2p', 'subscription') THEN p.type ELSE 'unknown' END";
+
+function receiptAmounts(row: ReceiptAmounts): ReceiptAmounts {
+  return { count: row.count, paid: display(row.paid), fee: display(row.fee), net: display(row.net) };
+}
+
+function receiptTotals(handle: Database.Database, window: TimeWindow, nodeId?: string, type?: PaymentType): ReceiptTotals {
+  const node = nodeId ? [nodeId] : [];
+  const windowArgs = [window.start, window.end, ...node];
+  const row = handle.prepare(`SELECT ${RECEIPT_AMOUNTS}, COUNT(DISTINCT p.node_id) nodes FROM earn_payments p
+    WHERE p.ts >= ? AND p.ts < ? ${nodeId ? 'AND p.node_id = ?' : ''} ${type ? 'AND p.type = ?' : ''}`)
+    .get(...windowArgs, ...(type ? [type] : [])) as ReceiptAmounts & { nodes: number };
+  const gaps = handle.prepare(`SELECT COUNT(CASE WHEN ts IS NOT NULL THEN 1 END) inPeriod,
+    COUNT(CASE WHEN ts IS NULL THEN 1 END) undated FROM earn_receipt_gaps
+    WHERE (ts IS NULL OR (ts >= ? AND ts < ?))${nodeId ? ' AND node_id = ?' : ''}`)
+    .get(...windowArgs) as ReceiptTotals['gaps'];
+  return { ...receiptAmounts(row), nodes: row.nodes, gaps };
+}
+
+/** Read the fee report only when requested. All amounts come from the same wallet-scoped ledger snapshot. */
+export function readReceiptFees({ range, nodeId }: Pick<EarningsQuery, 'range' | 'nodeId'>, end = Date.now()): ReceiptFeeReport | null {
+  const handle = readDb();
+  if (!handle) return null;
+  const window = rangeWindow(range, end, 0);
+  const nodeFilter = nodeId ? 'AND p.node_id = ?' : '';
+  const nodeArgs = nodeId ? [nodeId] : [];
+  const read = handle.transaction((): ReceiptFeeReport => {
+    const receipts = receiptTotals(handle, window, nodeId);
+    if (!receipts.count) return { receipts, bucket: bucketFor(window), keys: [], bars: [], byPayment: [], byNode: [] };
+
+    const scope = `p.ts >= ? AND p.ts < ? ${nodeFilter}`;
+    const bounds = [window.start, window.end, ...nodeArgs];
+    const sourceRows = handle.prepare(`SELECT ${RECEIPT_TYPE} type, ${RECEIPT_AMOUNTS}, MIN(p.ts) first
+      FROM earn_payments p WHERE ${scope} GROUP BY 1`).all(...bounds) as Array<ReceiptAmounts & {
+      type: ReceiptFeeReport['keys'][number]; first: number;
+    }>;
+    const byPayment = sourceRows.map(row => ({ ...receiptAmounts(row), type: row.type }));
+    const keys = [...PAYMENT_TYPES, 'unknown' as const].filter(type => byPayment.some(row => row.type === type));
+
+    const nodeRows = handle.prepare(`SELECT p.node_id nodeId, n.moniker, n.removed_at removedAt, ${RECEIPT_AMOUNTS}
+      FROM earn_payments p LEFT JOIN earn_nodes n ON n.node_id = p.node_id
+      WHERE ${scope} GROUP BY p.node_id ORDER BY fee DESC, paid DESC, p.node_id`).all(...bounds) as Array<ReceiptAmounts & {
+      nodeId: string; moniker: string | null; removedAt: number | null;
+    }>;
+    const byNode = nodeRows.map(row => ({
+      ...receiptAmounts(row), nodeId: row.nodeId, moniker: row.moniker || row.nodeId.slice(0, 8), removedAt: row.removedAt ?? undefined,
+    }));
+
+    const chartWindow = range === 'all' ? { ...window, start: Math.min(...sourceRows.map(row => row.first)) } : window;
+    const bucket = bucketFor(chartWindow);
+    const bars = buildBars([], keys, chartWindow, bucket);
+    // Let SQLite sum integer base units within local calendar boundaries, including partial periods and clock changes.
+    const periods = bars.map(bar => [bar.start, Math.max(bar.start, chartWindow.start), Math.min(bar.end, end)]);
+    const points = handle.prepare(`SELECT json_extract(period.value, '$[0]') start, ${RECEIPT_TYPE} type, SUM(p.fee) fee
+      FROM json_each(?) period CROSS JOIN earn_payments p
+      WHERE p.ts >= json_extract(period.value, '$[1]') AND p.ts < json_extract(period.value, '$[2]') ${nodeFilter}
+      GROUP BY 1, 2`).all(JSON.stringify(periods), ...nodeArgs) as Array<{ start: number; type: ReceiptFeeReport['keys'][number]; fee: number }>;
+    const byStart = new Map(bars.map(bar => [bar.start, bar]));
+    for (const point of points) {
+      const bar = byStart.get(point.start);
+      if (bar) bar.values[keys.indexOf(point.type)] = display(point.fee);
+    }
+    return { receipts, bucket, keys, bars, byPayment, byNode };
+  });
+  return read();
+}
+
 /** Totals and chart bars of a range. `now` is a parameter so tests can fix the clock. */
 export function earningsSummary(q: EarningsQuery, now = Date.now()): EarningsSummary {
   const handle = readDb();
@@ -828,13 +899,7 @@ export function earningsSummary(q: EarningsQuery, now = Date.now()): EarningsSum
   const trafficParts=cut(full);
   const bytes=trafficParts ? servedTotal(trafficParts.head,'slot',q.nodeId)+servedTotal(trafficParts.days,'day',q.nodeId)+servedTotal(trafficParts.tail,'slot',q.nodeId) : servedTotal(full,'slot',q.nodeId);
   const byType = sumOfTypes(handle, full, q.nodeId);
-  const receipts = handle.prepare(`SELECT COUNT(*) count, COUNT(DISTINCT node_id) nodes, SUM(paid) paid, SUM(fee) fee, SUM(net) net FROM earn_payments
-    WHERE ts >= ? AND ts < ? ${q.nodeId ? 'AND node_id = ?' : ''} ${type ? 'AND type = ?' : ''}`)
-    .get(full.start, full.end, ...one, ...(type ? [type] : [])) as { count: number; nodes: number; paid: number | null; fee: number | null; net: number | null };
-  const receiptGaps = handle.prepare(`SELECT COUNT(CASE WHEN ts IS NOT NULL THEN 1 END) inPeriod,
-      COUNT(CASE WHEN ts IS NULL THEN 1 END) undated FROM earn_receipt_gaps
-      WHERE (ts IS NULL OR (ts >= ? AND ts < ?))${q.nodeId ? ' AND node_id = ?' : ''}`)
-    .get(full.start, full.end, ...one) as { inPeriod: number; undated: number };
+  const receipts = receiptTotals(handle, full, q.nodeId, type);
   const before = previousWindow(q.range, now);
   // Compared only when the whole earlier period was being recorded; otherwise the change would be made up.
   const previousEarned = before && firstAt !== undefined && firstAt <= before.start ? display(type ? sumOfType(handle, before, type, q.nodeId) : sumIn(handle, before, q.nodeId)) : undefined;
@@ -865,7 +930,7 @@ export function earningsSummary(q: EarningsQuery, now = Date.now()): EarningsSum
     earned: display(type ? byType[type] : inRange),
     byType: { p2p: display(byType.p2p), subscription: display(byType.subscription), unsorted: display(inRange - byType.p2p - byType.subscription) },
     previousEarned,
-    receipts: { count: receipts.count, nodes: receipts.nodes, paid: display(receipts.paid ?? 0), fee: display(receipts.fee ?? 0), net: display(receipts.net ?? 0), gaps: receiptGaps },
+    receipts,
     ...(q.range === 'all' && !type ? { receiptReconciliation: reconcileReceipts(handle, full, q.nodeId) } : {}),
     earnedWithData: type ? undefined : display([...trafficPeriodRevenue(handle, full, q.nodeId).values()].reduce((a,b) => a+b,0)),
     bytes,

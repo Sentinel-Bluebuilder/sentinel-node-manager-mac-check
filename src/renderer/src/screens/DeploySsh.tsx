@@ -1,4 +1,4 @@
-import { pricesError } from '../lib/price';
+import { pricesError, type PricingUnit } from '../lib/price';
 import { useEffect, useState } from 'react';
 import { DeploymentSidebar } from '../components/DeploymentSidebar';
 import { NodeKeyChoice, nodeKeyField, type NodeKeyKind } from '../components/NodeKeyChoice';
@@ -35,6 +35,7 @@ export function DeploySsh() {
   const portCount = nodePortCount(multiProtocol ? services : [service]);
   // First port of the node's 5-port block (api + service listeners).
   const [nodePort, setNodePort] = useState(41000);
+  const [pricingUnit, setPricingUnit] = useState<PricingUnit>('tDVPN');
   const [gigabytePrice, setGigabytePrice] = useState('0.002');
   const [hourlyPrice, setHourlyPrice] = useState('0.001');
   const [leasePrice, setLeasePrice] = useState('0.001');
@@ -56,7 +57,7 @@ export function DeploySsh() {
       ? t('Port must be between 1024 and {value} (the node uses {portCount} consecutive ports).', { value: 65536 - portCount, portCount })
       : null;
 
-  const priceError = pricesError([gigabytePrice, hourlyPrice, Number(leasePrice) === 0 ? hourlyPrice : leasePrice]);
+  const priceError = pricesError([gigabytePrice, hourlyPrice, Number(leasePrice) === 0 ? hourlyPrice : leasePrice], pricingUnit);
   const pricesValid = !priceError;
   // The price warning only appears once the user has pressed Deploy with a zero price.
   const [priceWarned, setPriceWarned] = useState(false);
@@ -204,7 +205,7 @@ export function DeploySsh() {
               </div>
               <hr className="dl-form-divider" />
               <div className="dl-pricing-group">
-                <DeploymentPricing rates={[
+                <DeploymentPricing unit={pricingUnit} onUnitChange={setPricingUnit} rates={[
                   { label: t('Per GB'), value: gigabytePrice, onChange: setGigabytePrice },
                   { label: t('Per hour'), value: hourlyPrice, onChange: setHourlyPrice },
                   { label: t('Lease per hour'), value: leasePrice, onChange: setLeasePrice, fallback: hourlyPrice },
@@ -244,6 +245,7 @@ export function DeploySsh() {
           </footer>
         </section>
         <DeploymentSidebar mode="ssh"
+          attention={result?.ok === false || (!reach?.unproven && reach?.ok === false)}
           portRange={nodePortValid ? `${nodePort}–${nodePort + portCount - 1}` : null}
           publicHost={remoteUrl.trim() || form.host.trim()}>
           <section className="card dl-panel">

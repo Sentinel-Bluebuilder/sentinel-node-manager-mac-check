@@ -7,6 +7,9 @@ interface Props {
   mode: 'local' | 'ssh';
   portRange: string | null;
   publicHost: string;
+  showChecksFirst?: boolean;
+  /** One of the checks has a problem: its tab shows the warning sign. */
+  attention?: boolean;
   children: ReactNode;
 }
 
@@ -19,15 +22,17 @@ function GuideTopic({ title, children }: { title: string; children: ReactNode })
   );
 }
 
-export function DeploymentSidebar({ mode, portRange, publicHost, children }: Props) {
+export function DeploymentSidebar({ mode, portRange, publicHost, showChecksFirst, attention, children }: Props) {
   const local = mode === 'local';
-  const [view, setView] = useState<'rules' | 'setup' | 'guide'>('rules');
+  const [selectedView, setView] = useState<'rules' | 'setup' | 'guide'>();
+  const view = selectedView ?? (showChecksFirst ? 'setup' : 'rules');
   return (
     <aside className="card dl-context" aria-label={local ? t('Local deployment information') : t('SSH deployment information')}>
       <div className="dl-view-switch" role="group" aria-label={t('Deployment information view')}>
         {(['rules', 'setup', 'guide'] as const).map((item) => (
-          <button type="button" key={item} aria-pressed={view === item} onClick={() => setView(item)}>
+          <button type="button" key={item} aria-pressed={view === item} title={item === 'setup' && attention ? t('Needs attention') : undefined} onClick={() => setView(item)}>
             {item === 'setup' ? (local ? t('Checks') : t('Network')) : item === 'rules' ? t('Rules') : t('Guide')}
+            {item === 'setup' && attention && <MIcon name="warning" size={14} className="dl-view-warning" aria-hidden />}
           </button>
         ))}
       </div>

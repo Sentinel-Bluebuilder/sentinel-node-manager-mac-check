@@ -4,7 +4,13 @@ import { useApp } from '../store/app';
 import { t } from '../i18n';
 import { MIcon } from './MIcon';
 
-export function ReportExport({ name, table, disabled }: { name: string; table: () => HistoryTable; disabled: boolean }) {
+export function ReportExport({ name, table, disabled, compact = true, title }: {
+  name: string;
+  table: () => HistoryTable;
+  disabled: boolean;
+  compact?: boolean;
+  title?: string;
+}) {
   const [saving, setSaving] = useState(false);
   const pushToast = useApp((s) => s.pushToast);
   async function save() {
@@ -24,8 +30,8 @@ export function ReportExport({ name, table, disabled }: { name: string; table: (
     }
   }
   return (
-    <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || saving} onClick={save}>
-      <MIcon name="download" size={14} />
+    <button type="button" className={compact ? 'btn btn-secondary btn-sm' : 'btn btn-secondary'} disabled={disabled || saving} onClick={save} title={title}>
+      <MIcon name="download" size={compact ? 14 : 15} />
       {t('Export CSV')}
     </button>
   );

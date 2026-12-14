@@ -1,4 +1,4 @@
-import { pricesError } from '../lib/price';
+import { pricesError, type PricingUnit } from '../lib/price';
 import { useCallback, useEffect, useState } from 'react';
 import { DeploymentSidebar } from '../components/DeploymentSidebar';
 import { NodeKeyChoice, nodeKeyField, type NodeKeyKind } from '../components/NodeKeyChoice';
@@ -30,6 +30,7 @@ export function DeployLocal() {
   const [service, setService] = useState<VpnServiceType>('wireguard');
   const [services, setServices] = useState<VpnServiceType[]>(['wireguard']);
   const multiProtocol = useMultiProtocol();
+  const [pricingUnit, setPricingUnit] = useState<PricingUnit>('tDVPN');
   const [gigabytePrice, setGigabytePrice] = useState('0.002');
   const [hourlyPrice, setHourlyPrice] = useState('0.001');
   const [leasePrice, setLeasePrice] = useState('0.001');
@@ -69,7 +70,7 @@ export function DeployLocal() {
         ? t('Ports {port}–{port2} overlap another local node.', { port, port2: port + PORT_BLOCK - 1 })
         : null;
 
-  const priceError = pricesError([gigabytePrice, hourlyPrice, Number(leasePrice) === 0 ? hourlyPrice : leasePrice]);
+  const priceError = pricesError([gigabytePrice, hourlyPrice, Number(leasePrice) === 0 ? hourlyPrice : leasePrice], pricingUnit);
   const pricesValid = !priceError;
   // The price warning only appears once the user has pressed Deploy with a zero price.
   const [priceWarned, setPriceWarned] = useState(false);
@@ -94,9 +95,9 @@ export function DeployLocal() {
   // the deploy asks again before it pays.
   const [networkAsked, setNetworkAsked] = useState(false);
   const [relaySetup, setRelaySetup] = useState(false);
-  const checkNetwork = useCallback(async () => {
+  const checkNetwork = useCallback(async (fresh = false) => {
     try {
-      await Promise.all([readNetwork(), readRelay()]);
+      await Promise.all([readNetwork(fresh), readRelay()]);
     } catch (err) {
       console.warn('network check failed', err);
     } finally {
@@ -204,16 +205,18 @@ export function DeployLocal() {
   const fundsOk = Boolean(wallet) && (wallet?.balanceReadAt === undefined || (walletBalance >= DEPLOY_MIN_DVPN && walletSol >= DEPLOY_MIN_SOL));
 
   const fieldsOk = moniker.trim().length >= 3 && portValid && publicHostValid && countryValid;
+  const dockerRequired = report?.dockerReachable === false;
+  const showDockerStart = dockerRequired && report?.dockerReason === 'desktop-not-running' && report.dockerDesktop?.startable;
   const blocker = checking ? t('Checking this computer…')
     : reportFailed ? t('Retry the computer check')
     : !report?.osCompatible || !report.memoryOk ? t('Check computer requirements')
-    : !report.dockerReachable ? (dockerStarting ? t('Starting Docker…') : t('Docker is required'))
     : atCap ? t('Local node limit reached')
     : !fundsOk ? t('Check wallet funding')
     : !fieldsOk ? t('Review the highlighted fields')
     : null;
   const blocked = way === 'blocked' || way === 'relay-down';
   const readingNetwork = !network && !networkAsked;
+  const networkPass = way === 'relay' || way === 'direct' ? true : way === 'unknown' || way === 'other' ? undefined : false;
   const ports = `${port}-${port + PORT_BLOCK - 1}`;
   const ready = way === 'relay' ? t('Ready to deploy. Users connect through your relay.')
     : way === 'direct' ? t('Ready to deploy. Users connect directly.')
@@ -273,7 +276,7 @@ export function DeployLocal() {
 
             <hr className="dl-form-divider" />
             <div className="dl-pricing-group">
-              <DeploymentPricing rates={[
+              <DeploymentPricing unit={pricingUnit} onUnitChange={setPricingUnit} rates={[
                 { label: t('Per GB'), value: gigabytePrice, onChange: setGigabytePrice },
                 { label: t('Per hour'), value: hourlyPrice, onChange: setHourlyPrice },
                 { label: t('Lease per hour'), value: leasePrice, onChange: setLeasePrice, fallback: hourlyPrice },
@@ -332,48 +335,61 @@ export function DeployLocal() {
               </div>
             </details>
           </div>
-          <footer className="dl-launch">
+          <footer className={blocked ? 'dl-launch dl-launch-blocked' : 'dl-launch'}>
             {/* Everything that stops this deploy, in one place: the computer or the form first, then the network. */}
-            <div className="dl-reasons" role="status">
-              {(blocker || priceError || !(blocked || readingNetwork)) && (
-                <div className="dl-runtime">
+            <div className="dl-reasons" role={blocked ? undefined : 'status'}>
+              {(blocker || priceError || !(dockerRequired || blocked || readingNetwork)) && (
+                <div className="dl-runtime" role={blocked ? 'status' : undefined}>
                   <span className={`dl-runtime-dot${checking ? '' : blocker || priceError ? ' offline' : ' ready'}`} aria-hidden />
                   <span>{blocker ?? priceError ?? ready}{blocker && !checking && atCap && <>{' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'nodes' })}>{t('Manage nodes')}</button></>}</span>
                 </div>
               )}
               {readingNetwork && <div className="dl-runtime"><span className="dl-runtime-dot" aria-hidden /><span>{t('Checking whether users can connect…')}</span></div>}
               {blocked && (
-                <div className="dl-runtime">
-                  <MIcon name="warning" size={16} className="dl-runtime-warning" aria-hidden />
-                  <span>
-                    {way === 'relay-down' ? t('Your relay is not connected, so users cannot reach a node here.')
-                      : network?.verdict.code === 'carrier' ? t('Your provider blocks incoming connections, so users cannot reach a node here.')
-                      : t('Nobody outside gets through to this computer, so users cannot reach a node here.')}{' '}
-                    <button type="button" className="dl-text-action" onClick={() => setRelaySetup(true)}>{way === 'relay-down' ? t('Repair the relay') : t('Set up a relay')}</button>
-                    {way === 'blocked' && <>{' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'deploy-ssh' })}>{t('Deploy on a server instead')}</button></>}
-                  </span>
+                <div className="dl-connectivity-notice">
+                  <span className="dl-connectivity-icon"><MIcon name="warning" size={16} aria-hidden /></span>
+                  <div className="dl-connectivity-body">
+                    <p role="status">
+                      {way === 'relay-down' ? t('Your relay is not connected, so users cannot reach a node here.')
+                        : network?.verdict.code === 'carrier' ? t('Your provider blocks incoming connections.')
+                        : t('Nobody outside gets through to this computer, so users cannot reach a node here.')}
+                    </p>
+                    <div className="dl-connectivity-actions">
+                      <button type="button" className="dl-text-action" onClick={() => setRelaySetup(true)}>
+                        {way === 'relay-down' ? t('Repair the relay') : t('Set up a relay')}
+                      </button>
+                      {way === 'blocked' && (
+                        <button type="button" className="dl-text-action" onClick={() => navigate({ name: 'deploy-ssh' })}>
+                          {t('Deploy on a server instead')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
-            {way === 'blocked' && !blocker && <button type="button" className="btn btn-ghost" disabled={starting} onClick={() => void startLocal(true)}>{t('Deploy anyway')}</button>}
-            <button
-              onClick={() => void startLocal()}
-              disabled={Boolean(blocker) || blocked || readingNetwork || starting}
-              className="btn btn-primary dl-submit"
-            >
-              {starting ? t('Starting…') : t('Deploy local node')}
-              <MIcon name="arrow_forward" size={14} />
-            </button>
+            <div className="dl-launch-actions">
+              {way === 'blocked' && !dockerRequired && !blocker && <button type="button" className="btn btn-ghost" disabled={starting} onClick={() => void startLocal(true)}>{t('Deploy anyway')}</button>}
+              <button
+                onClick={() => void startLocal()}
+                disabled={dockerRequired || Boolean(blocker) || blocked || readingNetwork || starting}
+                className="btn btn-primary dl-submit"
+              >
+                {starting ? t('Starting…') : t('Deploy local node')}
+                <MIcon name="arrow_forward" size={14} />
+              </button>
+            </div>
           </footer>
         </div>
 
-        <DeploymentSidebar mode="local"
+        <DeploymentSidebar mode="local" showChecksFirst={dockerRequired}
+          attention={reportFailed || atCap || networkPass === false || !!report && !(report.osCompatible && report.memoryOk && report.dockerReachable)}
           portRange={portValid ? `${port}–${port + PORT_BLOCK - 1}` : null}
           publicHost={publicHost.trim()}>
           <section className="card dl-panel">
             <header className="dl-panel-head">
               <h2>{t('Deployment checks')}</h2>
-              <button type="button" className="dl-panel-action" onClick={checkComputer} disabled={checking || dockerStarting} aria-label={t('Refresh computer and Docker checks')} title={t('Refresh computer and Docker checks')}>
+              <button type="button" className="dl-panel-action" onClick={() => { void checkComputer(); void checkNetwork(true); }} disabled={checking || dockerStarting} aria-label={t('Refresh computer and Docker checks')} title={t('Refresh computer and Docker checks')}>
                 <MIcon name="refresh" size={17} aria-hidden />
               </button>
             </header>
@@ -381,23 +397,38 @@ export function DeployLocal() {
               <CheckRow icon="desktop_windows" label={t('This computer')} pass={report ? report.osCompatible && report.memoryOk : undefined}>
                 {report ? (!report.osCompatible ? t('Requires Windows, macOS or Linux.') : !report.memoryOk ? t('At least 2 GiB of RAM required.') : t('{osLabel}, {memoryMb} GiB RAM', { osLabel: report.osLabel, memoryMb: fixed(report.memoryMb / 1024, 1) })) : reportFailed ? t('Check failed. Refresh to retry.') : t('Reading system details…')}
               </CheckRow>
-              <CheckRow icon="deployed_code" label="Docker" pass={report?.dockerReachable}>
+              <CheckRow
+                icon="deployed_code"
+                label={dockerRequired ? t('Docker is required') : 'Docker'}
+                pass={report?.dockerReachable}
+                actions={showDockerStart && (
+                  <button type="button" className="dl-text-action" disabled={dockerStarting || checking} onClick={startDocker}>
+                    {dockerStarting ? t('Starting…') : t('Start Docker Desktop')}
+                  </button>
+                )}
+              >
                 {!report ? (reportFailed ? t('Status unavailable') : t('Checking engine…')) : report.dockerReachable ? t('Engine running') : report.dockerReason === 'desktop-not-running' ? (
-                  <>{t('Desktop is stopped.')}{' '}{report.dockerDesktop?.startable
-                    ? <button type="button" className="dl-text-action" disabled={dockerStarting || checking} onClick={startDocker}>{dockerStarting ? t('Starting…') : t('Start Docker Desktop')}</button>
-                    : t('Open Docker Desktop, then refresh.')}</>
+                  <>{t('Desktop is stopped.')}{!showDockerStart && <> {t('Open Docker Desktop, then refresh.')}</>}</>
                 ) : report.dockerReason === 'engine-not-running' ? (
                   <>{rich('Start the engine with <0/>, then refresh.', undefined, [<code>sudo systemctl start docker</code>])}</>
                 ) : (
                   <>{rich('Install <0>Docker Desktop</0> or Docker Engine, then refresh.', undefined, [<a className="dl-text-action" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noreferrer" />])}</>
                 )}
               </CheckRow>
-              <CheckRow icon="lan" label={t('Network')} pass={way === 'relay' || way === 'direct' ? true : way === 'unknown' || way === 'other' ? undefined : false}>
-                {way === 'unknown' && network ? t(network.verdict.title) : wayTitle}
-                {network && way !== 'relay' && (
-                  <>{' '}{relayIp && <button type="button" className="dl-text-action" onClick={() => setPublicHost(relayIp)}>{t('Use the relay')}</button>}
-                  {' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'network' })}>{t('Details')}</button></>
+              <CheckRow
+                icon="lan"
+                label={t('Network')}
+                pass={networkPass}
+                actions={network && way !== 'relay' && (
+                  <>
+                    {relayIp && (
+                      <button type="button" className="dl-text-action" onClick={() => setPublicHost(relayIp)}>{t('Use the relay')}</button>
+                    )}
+                    <button type="button" className="dl-text-action" onClick={() => navigate({ name: 'network' })}>{t('Details')}</button>
+                  </>
                 )}
+              >
+                {way === 'unknown' && network ? t(network.verdict.title) : wayTitle}
               </CheckRow>
               <CheckRow icon="dns" label={t('Local capacity')} pass={!atCap}>
                 {t('{localNodes} of {MAX_LOCAL_NODES} slots used. Local nodes share this computer’s CPU, disk and bandwidth.', { localNodes: used, MAX_LOCAL_NODES })}

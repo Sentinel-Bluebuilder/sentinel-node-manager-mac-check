@@ -38,11 +38,11 @@ export function P2PTab({ range, nodeId, refresh, now, onExport }: { range: Earni
   return (
     <>
       {(summary.failed || payments.failed) && <StaleLine text={t('The earnings could not be read again. These figures may be old.')} onRetry={retry} error={summary.error ?? payments.error} />}
-      <section className="er-strip" aria-label={t('P2P payments summary')}>
-        <Figure label={t('Earned')} value={fmtDVPNExact(s.earned)} caption={t('Paid by users, after the fee')} />
-        <Figure label={t('Not collected yet')} value={now.waiting === undefined ? '—' : fmtDVPNExact(now.waiting)} caption={now.voucherCaption ?? t('Paid by users, still at the nodes')} />
-        <Figure label={t('Payments')} unit={null} value={String(total)} caption={t('Collected in this range')} />
-        <Figure label={t('Users')} unit={null} value={now.payers === undefined ? '—' : String(now.payers)} caption={[t('With an open payment channel'), now.coverage].filter(Boolean).join(' · ')} />
+      <section className="er-strip report-summary" aria-label={t('P2P payments summary')}>
+        <Figure label={t('Earned')} value={fmtDVPNExact(s.earned)} hint={t('Paid by users, after the fee')} />
+        <Figure label={t('Not collected yet')} value={now.waiting === undefined ? '—' : fmtDVPNExact(now.waiting)} hint={now.voucherCaption ?? t('Paid by users, still at the nodes')} />
+        <Figure label={t('Payments')} unit={null} value={String(total)} hint={t('Collected in this range')} />
+        <Figure label={t('Users')} unit={null} value={now.payers === undefined ? '—' : String(now.payers)} hint={[t('With an open payment channel'), now.coverage].filter(Boolean).join(' · ')} />
       </section>
       {s.byType.unsorted > 0 && <UnsortedLine amount={fmtDVPNExact(s.byType.unsorted)} />}
       <ChartCard title={t('P2P earnings over time')} summary={s} />

@@ -326,6 +326,9 @@ function udpFree(port: number): Promise<boolean> {
 
 // ─── Remote (SSH + docker CLI) ───
 
+/** The shell of a server without Docker (reinstalled, say): no node container can run there. */
+const NO_DOCKER = /docker: (command )?not found/i;
+
 class RemoteRuntime implements NodeRuntime {
   readonly kind = 'remote' as const;
   readonly label: string;
@@ -373,7 +376,14 @@ class RemoteRuntime implements NodeRuntime {
     const r = await runRemote(this.client, command, opts.onLog, { timeoutMs, signal: opts.signal ?? this.signal, stdin: opts.stdin });
     if (r.code === 124) throw new Error(`remote command timed out after ${Math.round(timeoutMs / 1000)}s: ${command.slice(0, 80)}`);
     if (r.code === -1) throw new Error('remote command cancelled');
+    if (r.lost) throw new Error(`The connection to ${this.label} was lost while a command was running.`);
     return { exitCode: r.code, output: `${r.stdout}${r.stderr}`, stdout: r.stdout, stderr: r.stderr };
+  }
+
+  /** A clean-up step that failed must say so: "removed" may not hide a node key that is still on the server. */
+  private async remove(what: string, command: string, timeoutMs: number): Promise<void> {
+    const r = await this.sh(command, timeoutMs);
+    if (r.exitCode !== 0) throw new Error(`could not remove ${what} on ${this.label}: ${r.output.trim().slice(-200) || `exit ${r.exitCode}`}`);
   }
 
   private docker(args: string[]): string {
@@ -507,12 +517,12 @@ class RemoteRuntime implements NodeRuntime {
 
   async removeFile(rel: string): Promise<void> {
     assertRel(rel);
-    await this.sh(`${this.sudo}rm -f ${shellQuote([`${this.homeOnHost}/${rel}`])}`, 30_000);
+    await this.remove(rel, `${this.sudo}rm -f ${shellQuote([`${this.homeOnHost}/${rel}`])}`, 30_000);
   }
 
   async removeHome(): Promise<void> {
     if (!this.homeOnHost.startsWith(`${this.homeBase}/`)) throw new Error('refusing to remove an unexpected remote path');
-    await this.sh(`${this.sudo}rm -rf ${shellQuote([this.homeOnHost])}`, 60_000);
+    await this.remove('the node directory', `${this.sudo}rm -rf ${shellQuote([this.homeOnHost])}`, 60_000);
   }
 
   async listHomes(): Promise<string[]> {
@@ -530,7 +540,7 @@ class RemoteRuntime implements NodeRuntime {
     // this can only ever address a node directory the app itself created.
     const target = `${this.homeBase}/${nodeId}`;
     if (!target.startsWith(`${this.homeBase}/`)) throw new Error('refusing to remove an unexpected remote path');
-    await this.sh(`${this.sudo}rm -rf ${shellQuote([target])}`, 60_000);
+    await this.remove('the node directory', `${this.sudo}rm -rf ${shellQuote([target])}`, 60_000);
   }
 
   async runOnce(entrypoint: string[], cmd: string[], opts: OnceOptions = {}): Promise<ExecResult> {
@@ -603,7 +613,10 @@ class RemoteRuntime implements NodeRuntime {
   }
 
   async removeContainer(): Promise<void> {
-    await this.sh(`${this.docker(['rm', '-f', containerName(this.nodeId)])} || true`, 60_000);
+    const r = await this.sh(this.docker(['rm', '-f', containerName(this.nodeId)]), 60_000);
+    if (r.exitCode !== 0 && !/no such container/i.test(r.output) && !NO_DOCKER.test(r.output)) {
+      throw new Error(`docker rm failed on ${this.label}: ${r.output.trim().slice(-300) || `exit ${r.exitCode}`}`);
+    }
   }
 
   async isRunning(requireEvidence = false): Promise<boolean> {
@@ -611,7 +624,7 @@ class RemoteRuntime implements NodeRuntime {
       const result = await this.sh(this.docker(['inspect', '-f', '{{.State.Running}}', containerName(this.nodeId)]), 30_000);
       const running = result.stdout.trim();
       if (result.exitCode === 0 && (running === 'true' || running === 'false')) return running === 'true';
-      if (result.exitCode !== 0 && /\bno such (container|object)\b/i.test(result.stderr)) return false;
+      if (result.exitCode !== 0 && (/\bno such (container|object)\b/i.test(result.stderr) || NO_DOCKER.test(result.stderr))) return false;
       throw new Error(result.stderr.trim() || 'Docker did not report the container state.');
     }
     const r = await this.sh(`${this.docker(['inspect', '-f', '{{.State.Running}}', containerName(this.nodeId)])} 2>/dev/null || echo false`, 30_000);
@@ -683,8 +696,10 @@ class RemoteRuntime implements NodeRuntime {
     if (!ports.length || !(await this.ufwActive())) return;
     const range = RemoteRuntime.range(ports);
     for (const proto of ['tcp', 'udp']) {
-      const r = await this.sh(`${this.sudo}ufw --force delete allow ${range}/${proto} 2>&1 || true`, 30_000);
-      if (!/Rule deleted|Could not delete non-existent rule/i.test(r.output)) log.warn('ufw rule removal: unexpected output', { range, proto, out: r.output.trim().slice(-200) });
+      const r = await this.sh(`${this.sudo}ufw --force delete allow ${range}/${proto} 2>&1`, 30_000);
+      if (/Rule deleted|Could not delete non-existent rule/i.test(r.output)) continue;
+      if (r.exitCode !== 0) throw new Error(`could not close ${range}/${proto} in ufw: ${r.output.trim().slice(-200)}`);
+      log.warn('ufw rule removal: unexpected output', { range, proto, out: r.output.trim().slice(-200) });
     }
   }
 

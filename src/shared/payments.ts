@@ -187,6 +187,22 @@ export interface ProviderRow {
   next30Days: number;
 }
 
+/** Match a provider as a whole so its plans and lease totals stay together. */
+export function filterProviders(providers: ProviderRow[], search: string): ProviderRow[] {
+  const term = search.trim();
+  if (!term) return providers;
+  const exact = providers.find(p => p.address === term);
+  if (exact) return [exact];
+  const query = term.toLowerCase().replace(/\.{3}/g, '…');
+  const addressMatches = (address: string) => {
+    const value = address.toLowerCase();
+    return value.includes(query) || (value.slice(0, 4) + '…' + value.slice(-4)).includes(query);
+  };
+  return providers.filter(p => addressMatches(p.address)
+    || p.plans.some(plan => addressMatches(plan.address))
+    || p.leases.some(lease => lease.moniker.toLowerCase().includes(query) || addressMatches(lease.nodeId)));
+}
+
 export interface SubscriptionsView {
   providers: ProviderRow[];
   /** Managed nodes that no provider leases, with their lease price: these can be offered to a provider. */

@@ -5,7 +5,7 @@ import { hostProbeMeansDown } from './ssh-failure';
 import { DEPLOY_VERIFICATION_MS, STARTING_GRACE_MS, keepDeployVerification, listingState, nodeHealth } from '../../shared/node-health';
 import { usersBlockedAt } from './network-check';
 import { relayDownFor } from './relay-state';
-import { HOST_PROBE_TIMEOUT_MS, errorProvesInternet, hostDownNow, internetSeenRecently, noteHostDown, noteHostUp, noteInternetSeen, probePorts, probeStatusPort, provesNotLive, runHostProbe, withTimeout } from './host-liveness';
+import { HOST_PROBE_TIMEOUT_MS, errorProvesInternet, hostDownNow, internetSeenRecently, noteHostDown, noteHostUp, nodePageLoads, noteInternetSeen, probeStatusPort, provesNotLive, runHostProbe, serverLooksGone, withTimeout } from './host-liveness';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, Transaction } from '@solana/web3.js';
@@ -33,7 +33,7 @@ import {
   isReservedRuntimeHome,
   leftoverVerdict,
   shouldRetryHostCleanup,
-  forgetServerBlocker,
+  forgetServerStep,
   withdrawBondBlocker,
   portsHeldByOthers,
   chainHelperCandidates,
@@ -82,7 +82,7 @@ import { keypairToJson } from './keys';
 import { sweptBeyondBond } from '../../shared/swept';
 import { rpcIsThisComputer } from '../../shared/rpc-url';
 import { forgetAccounts, readAccount, readAccounts } from './account-cache';
-import { readAllNodeAccounts, readLease, readNodeAccount, readProgramParams } from './chain-read';
+import { readAllNodeAccounts, readChainTime, readLease, readNodeAccount, readProgramParams } from './chain-read';
 import { chainAgeMs, everyMs, registerJob, stopScheduler, viewAgeMs } from './scheduler';
 import { noticeLeases } from './subscriptions';
 import { sendTx, connection, withRetry, withRpcTimeout, pickRPC, RPC_QUERY_TIMEOUT_MS } from './solana-client';
@@ -249,9 +249,11 @@ export async function nodeKeypair(nodeId: string): Promise<Keypair> {
  */
 const noCredsLogged = new Set<string>();
 const waitReconnectLogged = new Map<string, { message: string; at: number }>();
-async function openChainCtl(node: DeployedNode): Promise<NodeRuntime> {
+async function openChainCtl(node: DeployedNode, serverFailed?: string): Promise<NodeRuntime> {
   let remoteWhy = '';
-  if (node.target === 'remote') {
+  if (node.target === 'remote' && (node.serverGone || serverFailed)) {
+    remoteWhy = serverFailed ? `it could not run them (${serverFailed.slice(0, 160)})` : 'it no longer exists';
+  } else if (node.target === 'remote') {
     const creds = getSSH(node.id);
     let remoteImage: 'ready' | 'missing' | 'unreachable' = 'unreachable';
     let remote: NodeRuntime | undefined;
@@ -297,6 +299,10 @@ async function openChainCtl(node: DeployedNode): Promise<NodeRuntime> {
     // per-node ctl home there for the one call and removed after (runChainCtl).
     const helper = await openChainHelper(node);
     if (helper) return helper;
+    // "Reconnect to its server" is no way out when that server is gone: name the two that are.
+    if (node.serverGone || (remoteWhy && !serverFailed && node.removalStage && (await serverIsGone(node)))) {
+      throw new Error(noChainHostMessage((err as Error).message));
+    }
     if (remoteWhy) {
       // T4: every poll lands here until Reconnect; once per hour per node (NM-C9 soak 2026-11-12).
       if (!getSSH(node.id) && shouldLogRepeat(waitReconnectLogged.get(node.id), (err as Error).message, Date.now())) {
@@ -438,6 +444,23 @@ function withChainCtl<T>(node: DeployedNode, fn: (rt: NodeRuntime) => Promise<T>
 
 async function runChainCtl<T>(node: DeployedNode, fn: (rt: NodeRuntime) => Promise<T>): Promise<T> {
   const rt = await openChainCtl(node);
+  let started = false;
+  try {
+    return await useChainCtl(node, rt, (ready) => {
+      started = true;
+      return fn(ready);
+    });
+  } catch (err) {
+    // The server answers but cannot even take the files (full or read-only disk). Nothing was sent
+    // yet, so the same call is safe somewhere else; before, a removal waited on such a server for good.
+    if (started || rt.kind !== 'remote' || helperRuntimes.has(rt)) throw err;
+    const message = (err as Error).message;
+    log.warn('node host cannot run chain commands; using another place', { id: node.id, err: message });
+    return useChainCtl(node, await openChainCtl(node, message), fn);
+  }
+}
+
+async function useChainCtl<T>(node: DeployedNode, rt: NodeRuntime, fn: (rt: NodeRuntime) => Promise<T>): Promise<T> {
   try {
     await rt.prepare();
     const kp = await nodeKeypair(node.id);
@@ -1521,10 +1544,13 @@ export async function advanceRemoval(id: string, opts: { force?: boolean } = {})
       const node = await getNode(id);
       if (!node?.removalStage) return;
       const stage = node.removalStage;
+      const goneBefore = node.serverGone; // `node` is the live record: it changes while the step runs
       let next: RemovalStage;
       try {
         next = stage === 'done' ? 'done' : await runRemovalStage(node, stage, force);
       } catch (err) {
+        // "Server is gone" was pressed while this step waited for the server: go on without it now.
+        if (!goneBefore && (await getNode(id))?.serverGone) continue;
         // Persist the reason so the removal card shows it instead of "Working…".
         const message = (err as Error).message;
         if (node.removalError?.message !== message || node.removalError.stage !== stage) {
@@ -1548,7 +1574,10 @@ export async function advanceRemoval(id: string, opts: { force?: boolean } = {})
         await removeNode(id, { forget: true });
         return;
       }
-      if (next === stage) return; // waiting (unbonding) — the poller resumes later
+      if (next === stage) {
+        if (!goneBefore && (await getNode(id))?.serverGone) continue;
+        return; // waiting (unbonding) — the poller resumes later
+      }
     }
   } finally {
     removalsInFlight.delete(id);
@@ -1557,14 +1586,58 @@ export async function advanceRemoval(id: string, opts: { force?: boolean } = {})
 
 const LAST_USAGE_TIMEOUT_MS = 20_000;
 
+/**
+ * The server is switched off or deleted, so the container is not running and closing is safe. Before, a node on a
+ * deleted server waited forever for a login to a server that is gone, with its bond locked. The container is
+ * removed at the sweep step if the server comes back.
+ */
+async function goneNow(node: DeployedNode, err: Error): Promise<boolean> {
+  if (!node.host || !(await serverIsGone(node))) return false;
+  log.info('the node server does not answer; removal continues without it', { id: node.id, host: node.host });
+  noteHostDown(node.host, err.message); // the chain step right after this one skips it
+  return true;
+}
+
+const hostNeeded = (node: DeployedNode, err: Error): Error =>
+  node.target === 'remote' && !getSSH(node.id) ? new Error(`Reconnect over SSH to ${node.host} so the node container can be stopped before the node is closed.`) : err;
+
+/**
+ * "Nothing there" ends in deleting the only key to a bond, and a server that lags says it about an account that
+ * exists. So a second, separate read has to agree before the removal goes on without one.
+ */
+async function mustBeGone(...accounts: string[]): Promise<void> {
+  for (const account of accounts) {
+    const state = await nodeAccountState(account);
+    if (state !== 'missing') throw new Error(state === 'exists' ? 'the RPC servers do not agree whether the bond is still on chain; retrying' : 'the chain could not be read to make sure no bond is left; retrying');
+  }
+}
+
+/** When a bond unlocks, by the chain's clock; this computer's only when the chain cannot be read. */
+async function bondIsLocked(node: DeployedNode): Promise<boolean> {
+  if (!node.unbondsAt) return false;
+  const now = await readChainTime().catch((err: unknown) => {
+    log.debug('chain clock not read; using this computer\'s', { err: (err as Error).message });
+    return Date.now();
+  });
+  return Date.parse(node.unbondsAt) + 15_000 > now;
+}
+
 async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = false): Promise<RemovalStage> {
   switch (stage) {
     case 'redeem': {
+      if (node.serverGone) return 'close';
       // Settle outstanding vouchers so no earned revenue is lost; non-fatal.
-      const running = await withHost(node, (rt) => rt.isRunning()).catch((err: unknown) => {
+      let running = false;
+      try {
+        running = await withHost(node, (rt) => rt.isRunning(true));
+      } catch (err) {
+        if (node.target === 'remote') {
+          if (await goneNow(node, err as Error)) return 'close';
+          // Not "skip": the step after this one deletes the container, and its unredeemed payments with it.
+          throw hostNeeded(node, err as Error);
+        }
         log.debug('redeem stage: isRunning failed, skipping redeem', { id: node.id, err: (err as Error).message });
-        return false;
-      });
+      }
       if (running) {
         await withHost(node, (rt) => daemonRedeem(rt)).catch((err: unknown) => logCtlFailure('final redeem', err));
         // The sessions go with the container. Their last totals are read here; a failure never holds up the removal.
@@ -1574,6 +1647,7 @@ async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = 
       return 'stop';
     }
     case 'stop': {
+      if (node.serverGone) return 'close';
       // The daemon would re-list on its next heartbeat, so it must stop first.
       await withHost(node, async (rt) => {
         await rt.removeContainer();
@@ -1587,15 +1661,8 @@ async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = 
           log.info('local Docker is down; removal continues, the node container is deleted once Docker is back', { id: node.id });
           return;
         }
-        // The server is switched off or deleted, so the container is not running and delisting is safe.
-        // Before, a node on a deleted server waited here forever for a login to a server that is gone,
-        // with its bond locked. The container is removed at the sweep step if the server comes back.
-        if (node.target === 'remote' && node.host && (await serverIsGone(node))) {
-          log.info('the node server does not answer; removal continues without it', { id: node.id, host: node.host });
-          return;
-        }
-        if (node.target === 'remote' && !getSSH(node.id)) throw new Error(`Reconnect over SSH to ${node.host} so the node container can be stopped before delisting.`);
-        throw err;
+        if (node.target === 'remote' && (await goneNow(node, err as Error))) return;
+        throw hostNeeded(node, err as Error);
       });
       return 'close';
     }
@@ -1627,20 +1694,21 @@ async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = 
         return { params, ub, c };
       });
       if (!ub && c) throw new Error('node account exists but no unbonding account was found; retrying');
+      if (!ub) await mustBeGone(node.nodePda, ubPda);
       const unbondsAt = ub ? new Date((ub.closedAt + params.unbondingSeconds) * 1000).toISOString() : new Date().toISOString();
       await updateNode(node.id, { unbondingPda: ub?.address ?? ubPda, unbondsAt });
       return ub ? 'unbonding' : 'sweep';
     }
     case 'unbonding': {
-      if (node.unbondsAt && Date.parse(node.unbondsAt) + 15_000 > Date.now()) return 'unbonding';
-      return 'withdraw-bond';
+      return (await bondIsLocked(node)) ? 'unbonding' : 'withdraw-bond';
     }
     case 'withdraw-bond': {
       if (!node.chainNodeId) return 'sweep';
       await ensureNodeKeyGas(node);
+      const ubPda = node.unbondingPda ?? nodeUnbondingPda(node.operatorAddress, node.chainNodeId);
       await withChainCtl(node, async (rt) => {
-        const ub = await showUnbonding(rt, node.unbondingPda ?? nodeUnbondingPda(node.operatorAddress, node.chainNodeId!));
-        if (!ub) return; // already withdrawn (idempotent retry)
+        const ub = await showUnbonding(rt, ubPda);
+        if (!ub) return mustBeGone(ubPda); // already withdrawn (idempotent retry)
         await ensureNodeTokenAccount(node);
         const params = await cachedParams(rt);
         const sig = await withdrawNodeBond(rt, {
@@ -1661,6 +1729,7 @@ async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = 
       // backoff after they just supplied the missing credentials is the stuck-looking
       // behaviour this whole fix exists to remove.
       if (
+        !node.serverGone &&
         !shouldRetryHostCleanup({
           lastAttemptAt: node.pendingHostCleanup?.at,
           now: Date.now(),
@@ -1675,6 +1744,10 @@ async function runRemovalStage(node: DeployedNode, stage: RemovalStage, force = 
       if (!node.pendingHostCleanup || !(await keyIsEmpty(node.operatorAddress))) {
         await ensureNodeKeyGas(node);
         await sweepNodeKey(node.id);
+      }
+      if (node.serverGone) {
+        log.warn('node removed without server cleanup (user: server is gone)', { id: node.id, host: node.host });
+        return 'done';
       }
       // Host cleanup is the last thing left and it is NOT best-effort on a remote box:
       // the node record is the only place that knows which ufw rules and which home
@@ -1814,8 +1887,8 @@ export async function withdrawBondNow(id: string): Promise<{ ok: boolean; error?
     const node = await mustGet(id);
     const blocked = withdrawBondBlocker(node.removalStage, Boolean(node.pendingHostCleanup));
     if (blocked) throw new Error(blocked);
-    if (node.removalStage === 'unbonding' && node.unbondsAt && Date.parse(node.unbondsAt) + 15_000 > Date.now()) {
-      throw new Error(`The bond unlocks at ${new Date(Date.parse(node.unbondsAt) + 15_000).toLocaleTimeString()}.`);
+    if (node.removalStage === 'unbonding' && (await bondIsLocked(node))) {
+      throw new Error(`The bond unlocks at ${new Date(Date.parse(node.unbondsAt!) + 15_000).toLocaleTimeString()}.`);
     }
     await advanceRemoval(id, { force: true });
     return { ok: true };
@@ -1825,20 +1898,33 @@ export async function withdrawBondNow(id: string): Promise<{ ok: boolean; error?
 }
 
 /**
- * The user says the node's server no longer exists: finish a removal that is parked on
- * host cleanup without it (forgetServerBlocker says when that is safe). The node owner
- * address stays in retiredNodeOwners, like any removed node.
+ * The user says the node's server no longer exists: the removal goes on without it from any stage
+ * (`continues`), or ends here when only the server cleanup was left (forgetServerStep). The node
+ * owner address stays in retiredNodeOwners, like any removed node.
  */
-export async function forgetServerNow(id: string): Promise<{ ok: boolean; error?: string }> {
+export async function forgetServerNow(id: string): Promise<{ ok: boolean; continues?: boolean; error?: string }> {
   try {
-    if (removalsInFlight.has(id)) throw new Error('The removal is running right now. Try again in a minute.');
     const node = await mustGet(id);
-    const blocked = forgetServerBlocker({
+    const waiting = node.removalStage === 'sweep' && Boolean(node.pendingHostCleanup) && !removalsInFlight.has(id);
+    const step = forgetServerStep({
+      target: node.target,
       removalStage: node.removalStage,
-      pendingHostCleanup: Boolean(node.pendingHostCleanup),
-      keyEmpty: await keyIsEmpty(node.operatorAddress),
+      pendingHostCleanup: waiting,
+      keyEmpty: waiting && (await keyIsEmpty(node.operatorAddress)),
     });
-    if (blocked) throw new Error(blocked);
+    if (typeof step === 'object') throw new Error(step.refuse);
+    if (step === 'continue') {
+      // A daemon that still runs would keep serving a closed node. Only its own certificate counts:
+      // the address may belong to someone else by now.
+      if (node.host && node.tlsSha256 && (await nodePageLoads(node.host, node.port, undefined, node.tlsSha256))) {
+        throw new Error(`This node still answers at ${node.host}:${node.port}, so its server is not gone. Reconnect to it, or switch the server off at your provider and try again.`);
+      }
+      log.warn('removal continues without the server (user: server is gone)', { id, host: node.host, stage: node.removalStage });
+      await updateNode(id, { serverGone: true, removalError: undefined });
+      // A step that is running sees the mark when it ends (advanceRemoval).
+      void advanceRemoval(id, { force: true }).catch((err: unknown) => log.error('removal step failed — will retry on next poll', { id, err: (err as Error).message }));
+      return { ok: true, continues: true };
+    }
     log.warn('node removed without server cleanup (user: server is gone)', { id, host: node.host, ports: node.pendingHostCleanup?.ports });
     await addEvent({
       kind: 'node-removed',
@@ -1932,10 +2018,10 @@ export async function liveStatus(id: string, opts: { fresh?: boolean; chainAgeMs
   });
 }
 
-/** Neither the server's SSH port nor the node's port answers, while this computer is online. */
+/** Neither the node nor an SSH server answers at the node's address, while this computer is online. */
 async function serverIsGone(node: DeployedNode): Promise<boolean> {
   if (!node.host || !(await thisComputerIsOnline())) return false;
-  return (await probePorts({ host: node.host, nodePort: node.port, sshPort: node.sshPort })) === 'server-down';
+  return serverLooksGone({ host: node.host, nodePort: node.port, sshPort: getSSH(node.id)?.port ?? node.sshPort, tlsSha256: node.tlsSha256 });
 }
 
 async function thisComputerIsOnline(): Promise<boolean> {
@@ -2301,6 +2387,24 @@ export function historyFor(id: string, window: MetricsWindow): MetricsSample[] {
 
 let preparedPoller = false;
 
+/** Servers whose removals move on at the same time. On one server they go one by one. */
+const REMOVAL_SERVERS_AT_ONCE = 4;
+const removalSlots = limitConcurrency(REMOVAL_SERVERS_AT_ONCE);
+const removingOn = new Set<string>();
+
+/** Move the removals on, by server. One dead server used to hold up the bonds of every other node. */
+export function removalRound(steps: ReadonlyArray<readonly [server: string, step: () => Promise<unknown>]>): void {
+  const byServer = new Map<string, Array<() => Promise<unknown>>>();
+  for (const [server, step] of steps) byServer.set(server, [...(byServer.get(server) ?? []), step]);
+  for (const [server, queue] of byServer) {
+    if (removingOn.has(server)) continue; // its last round still runs
+    removingOn.add(server);
+    void removalSlots(async () => {
+      for (const step of queue) await step();
+    }).finally(() => removingOn.delete(server));
+  }
+}
+
 /** Every account the node checks of one round look at, in one go: 1,000 nodes cost 30 calls. */
 async function readRound(nodes: readonly DeployedNode[]): Promise<void> {
   const maxAgeMs = chainAgeMs();
@@ -2325,11 +2429,10 @@ export function startPoller(): void {
         // not only at the next stage advance (which may be an hour away while unbonding).
         const fixed = statusWhileRemoving(n.removalStage, n.status);
         const normalise = fixed === n.status ? Promise.resolve() : updateNode(n.id, { status: fixed });
-        void normalise
-          .then(() => advanceRemoval(n.id))
-          .catch((err: unknown) => log.warn('resume removal failed', { id: n.id, err: (err as Error).message }));
+        void normalise.catch((err: unknown) => log.warn('resume removal failed', { id: n.id, err: (err as Error).message }));
       }
     }
+    removalRound(nodes.filter((n) => n.removalStage).map((n) => [n.target === 'remote' && n.host ? n.host : 'local', () => advanceRemoval(n.id).catch((err: unknown) => log.warn('resume removal failed', { id: n.id, err: (err as Error).message }))]));
   });
   const tick = async () => {
     await pruneStaleLocalContainers().catch((err: unknown) => log.warn('stale container prune failed', { err: (err as Error).message }));
@@ -2379,15 +2482,12 @@ export function startPoller(): void {
     };
     const nodes = await listNodes();
     await readRound(nodes);
-    // Removals move funds and run one by one, as before. Status checks run side by side: one at a
-    // time, 1,000 nodes took hours a pass (a dead server alone holds a check up to 90 s). liveStatus
-    // caps them at STATUS_CHECKS_AT_ONCE app-wide, so this queues rather than opening 1,000 sessions.
-    await Promise.all([
-      Promise.all(nodes.filter((n) => !n.removalStage).map((n) => checkOne(n))),
-      (async () => {
-        for (const node of nodes.filter((n) => n.removalStage)) await checkOne(node);
-      })(),
-    ]);
+    // Not waited for: a removal can take minutes (a dead server, an image to load), and the next status round must not.
+    removalRound(nodes.filter((n) => n.removalStage).map((n) => [n.target === 'remote' && n.host ? n.host : 'local', () => checkOne(n)]));
+    // Status checks run side by side: one at a time, 1,000 nodes took hours a pass (a dead server alone
+    // holds a check up to 90 s). liveStatus caps them at STATUS_CHECKS_AT_ONCE app-wide, so this queues
+    // rather than opening 1,000 sessions.
+    await Promise.all(nodes.filter((n) => !n.removalStage).map((n) => checkOne(n)));
   };
   registerJob('nodes', tick);
 }
@@ -2675,6 +2775,7 @@ export async function reconnectHost(
   const nodes = onHost.filter((n) => !n.needsServer);
   for (const n of nodes) {
     sshKeyring.set(n.id, creds);
+    if (n.serverGone) await updateNode(n.id, { serverGone: undefined }); // it answers: clean it up after all
     // force: the user just supplied the credentials the cleanup was waiting for.
     if (n.removalStage) void advanceRemoval(n.id, { force: true }).catch((err: unknown) => log.warn('resume removal after reconnect failed', { id: n.id, err: (err as Error).message }));
   }

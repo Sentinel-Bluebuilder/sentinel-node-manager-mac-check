@@ -44,17 +44,22 @@ export function SolanaNodePanel({ node, status, view }: { node: DeployedNode; st
     if (node.target !== 'remote') return;
     void window.api.nodes.sshConnected(node.id).then(setSshOk).catch(() => setSshOk(false));
   }, [node.id, node.target, busy]);
+  const onlyCleanupLeft = node.removalStage === 'sweep' && Boolean(node.pendingHostCleanup);
   const forgetServer = async () => {
     const ok = await confirm({
       title: t('Finish without the server?'),
-      body: t('Use this only if {host} no longer exists. The node is removed from this app, and nothing on the server is cleaned up.', { host: node.host ?? t('the server') }),
+      body: onlyCleanupLeft
+        ? t('Use this only if {host} no longer exists. The node is removed from this app, and nothing on the server is cleaned up.', { host: node.host ?? t('the server') })
+        : t('Use this only if {host} no longer exists. The node is closed, and its bond and funds return to your wallet. Payments it had not collected yet are lost.', { host: node.host ?? t('the server') }),
       tone: 'danger',
       confirmLabel: t('Server is gone'),
     });
     if (!ok) return;
     const r = await window.api.nodes.forgetServer(node.id).catch((e: unknown) => ({ ok: false as const, error: (e instanceof Error ? e.message : String(e)) }));
     if (r.ok) {
-      pushToast({ title: t('Node removed'), body: t('Server cleanup skipped.'), tone: 'success' });
+      pushToast('continues' in r && r.continues
+        ? { title: t('Continuing without the server'), body: t('The bond and funds return to your wallet automatically.'), tone: 'success' }
+        : { title: t('Node removed'), body: t('Server cleanup skipped.'), tone: 'success' });
       void refreshNodes();
     } else pushToast({ title: t('Could not finish'), body: r.error, tone: 'error' });
   };
@@ -184,10 +189,15 @@ export function SolanaNodePanel({ node, status, view }: { node: DeployedNode; st
             </div>
           )}
           {node.removalError && (
-            <div>
+            <div className="flex flex-wrap gap-2">
               <button className="btn btn-secondary btn-sm" disabled={retrying} onClick={() => void retryRemoval()}>
                 <MIcon name="refresh" size={12} /> {retrying ? t('Retrying…') : t('Retry now')}
               </button>
+              {node.target === 'remote' && !node.serverGone && !node.pendingHostCleanup && (
+                <button className="btn btn-secondary btn-sm" onClick={() => void forgetServer()}>
+                  {t('Server is gone')}
+                </button>
+              )}
             </div>
           )}
           {node.removalError && /Docker|chain-call server|Chain-call server/i.test(node.removalError.message) && (

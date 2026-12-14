@@ -75,7 +75,9 @@ export function Network() {
     id: n.id, name: n.moniker, host: n.target === 'remote' ? n.remoteUrl || n.host : undefined,
     range: { first: n.port, last: n.port + (n.portCount ?? 5) - 1 }, viaRelay: !!relay?.relay && n.target === 'local' && n.remoteUrl === relay.relay.publicIp,
   });
-  const rows: PortRow[] = locals.length ? locals.map(rowOf) : [{ id: 'next', name: t('Next node'), range: { first: 20000, last: 20004 }, viaRelay: false }];
+  const rows = locals.map(rowOf);
+  const nextNode: PortRow = { id: 'next', name: t('Next node'), range: { first: 20000, last: 20004 }, viaRelay: false };
+  const localProbe = rows[0] ?? nextNode;
   const servers = nodes.filter((n) => n.target === 'remote' && !n.removalStage).map(rowOf);
   const portPager = usePager(rows.length + servers.length, { pageSize: 5 });
   const localPage = rows.slice(portPager.rowStart, portPager.rowEnd);
@@ -100,7 +102,7 @@ export function Network() {
       const r = await window.api.network.openPorts(range);
       if (r.ok) {
         pushToast({ tone: 'success', title: t('Ports opened on the router'), body: t('Ports {ports}, TCP and UDP, now lead to this computer.', { ports: rangeText([range]) }) });
-        await checkPort(rows[0]);
+        await checkPort(localProbe);
       } else pushToast({ tone: 'error', title: t('The router did not open the ports'), body: r.error && t(r.error) });
     } catch (err) {
       pushToast({ tone: 'error', title: t('The router did not open the ports'), body: (err as Error).message });
@@ -186,13 +188,13 @@ export function Network() {
               {!v.sure && v.code !== 'unknown' && <p className="sy-caption">{t('This is the most likely reading. A check from outside proves it.')}</p>}
               {(v.code === 'carrier' || v.code === 'closed') && relay?.state === 'working' && <p className="nw-fixed"><MIcon name="check" size={14} />{t('Your relay gets around this.')}</p>}
               <div className="nw-actions">
-                {canOpen && <button type="button" className="btn btn-primary" disabled={routerBusy} onClick={() => void openPorts(rows[0].range)}>{routerBusy ? t('Opening…') : t('Open ports on the router')}</button>}
+                {canOpen && <button type="button" className="btn btn-primary" disabled={routerBusy} onClick={() => void openPorts(localProbe.range)}>{routerBusy ? t('Opening…') : t('Open ports on the router')}</button>}
                 {(v.code === 'carrier' || v.code === 'closed' || v.code === 'two-routers' || v.code === 'unknown') && !hasRelay && (
                   <button type="button" className={`btn ${v.code === 'carrier' ? 'btn-primary' : 'btn-secondary'}`} onClick={openRelaySetup}>{t('Set up a relay')}</button>
                 )}
                 {v.code === 'carrier' && <button type="button" className="btn btn-secondary" onClick={() => navigate({ name: 'deploy-ssh' })}>{t('Deploy on a server instead')}</button>}
                 {v.code !== 'offline' && v.code !== 'vpn' && v.code !== 'reachable' && (
-                  <button type="button" className="btn btn-secondary" disabled={checking !== null} onClick={() => void checkPort(rows[0])}>
+                  <button type="button" className="btn btn-secondary" disabled={checking !== null} onClick={() => void checkPort(localProbe)}>
                     {checking !== null ? t('Checking from outside…') : t('Check from outside')}
                   </button>
                 )}
@@ -203,13 +205,15 @@ export function Network() {
             </div>
           </section>
 
-          <PathCard f={f} code={v.code} />
+          <DetailsCard f={f} code={v.code} />
 
           <div className="sy-grid sy-stretch nw-tools">
             <section className="card sy-card nw-tool" aria-labelledby="nw-node-ports-title">
-              <header className="card-header sy-head"><div className="sy-head-main"><MIcon name="lan" size={16} /><h2 className="card-title" id="nw-node-ports-title">{t('Node ports')}</h2></div></header>
+              <header className="card-header sy-head"><div className="sy-head-main"><MIcon name="lan" size={16} /><h2 className="card-title" id="nw-node-ports-title">{t('Node ports')}</h2></div><span className="nw-node-count">{fixed(portPager.total, 0)}</span></header>
               <div>
                 {servers.length > 0 && localPage.length > 0 && <div className="nw-group sy-label">{t('This computer')}</div>}
+                {portPager.total === 0 && <p className="nw-empty sy-caption">{t('No nodes yet.')}</p>}
+                {rows.length === 0 && portPager.page === 0 && <PortList rows={[nextNode]} results={checked} checking={checking} onCheck={checkPort} />}
                 <PortList rows={localPage} relayOk={relay?.state === 'working'} results={checked} checking={checking} onCheck={checkPort} />
                 {serverPage.length > 0 && <div className="nw-group sy-label">{t('Servers')}</div>}
                 <PortList rows={serverPage} results={checked} checking={checking} onCheck={checkPort} />
@@ -219,9 +223,11 @@ export function Network() {
                     <a className="sy-link" href={`http://${f.gateway}/`} target="_blank" rel="noreferrer">{t('Open the router page')}</a>
                   </div>
                 )}
-                {portPager.pageCount > 1 && <TablePager pager={portPager} compact allowJump />}
               </div>
-              <footer className="sy-foot nw-tool-foot sy-caption">{t('The check covers TCP. Test a connection on a node’s page also covers UDP.')}</footer>
+              <footer className="nw-ports-footer">
+                <p className="sy-caption">{t('The check covers TCP. Test a connection on a node’s page also covers UDP.')}</p>
+                {portPager.total > 0 && <TablePager pager={portPager} compact allowJump />}
+              </footer>
             </section>
 
             <section className="card sy-card nw-tool" aria-labelledby="nw-relay-title">
@@ -285,8 +291,6 @@ export function Network() {
               </footer>
             </section>
           </div>
-
-          <DetailsCard f={f} />
         </>
       )}
 
@@ -332,25 +336,25 @@ function PortList({ rows, relayOk = false, results, checking, onCheck }: { rows:
 
 // ─── The way from this computer to the internet ───
 
-function PathCard({ f, code }: { f: NetworkFacts; code: NetworkVerdictCode }) {
+function NetworkPath({ f, code }: { f: NetworkFacts; code: NetworkVerdictCode }) {
   const way = f.route.length ? f.route : f.ownRoute;
   const second = way.find((h) => h.ttl === 2)?.ip;
   const homeSecond = !!second?.startsWith('192.168.');
   const provider = way.filter((h) => h.ttl > (homeSecond ? 2 : 1) && (isPrivateIp(h.ip) || isCarrierIp(h.ip))).map((h) => h.ip!);
-  const stops: { icon: string; label: string; detail?: string; blocked?: boolean }[] = [
-    { icon: 'computer', label: t('This computer'), detail: f.localIp },
-    ...(f.gateway && code !== 'direct' ? [{ icon: 'router', label: t('Router'), detail: f.gateway }] : []),
+  const stops: { icon: string; label: string; detail?: string; addressLabel?: string; title?: string; blocked?: boolean }[] = [
+    { icon: 'computer', label: t('This computer'), detail: f.localIp, addressLabel: t('Local address') },
+    ...(f.gateway && code !== 'direct' ? [{ icon: 'router', label: t('Router'), detail: f.gateway, addressLabel: t('Router address'), title: f.router?.wanIp ? `${t('Router’s internet address')} · ${f.router.wanIp}` : undefined }] : []),
     ...(homeSecond ? [{ icon: 'router', label: t('Second router'), detail: second, blocked: code === 'two-routers' }] : []),
-    { icon: 'cell_tower', label: t('Provider'), detail: f.provider ?? provider[0], blocked: code === 'carrier' },
-    { icon: 'public', label: t('Internet'), detail: f.publicIp },
+    { icon: 'cell_tower', label: t('Provider'), detail: [f.provider ?? provider[0], f.country].filter(Boolean).join(', ') || undefined, blocked: code === 'carrier' },
+    { icon: 'public', label: t('Internet'), detail: f.publicIp, addressLabel: t('Public address') },
   ];
   return (
-    <section className="card nw-path" aria-label={t('Way to the internet')}>
+    <section className="nw-path" aria-label={t('Way to the internet')}>
       {stops.map((s, i) => (
         <div key={i} className={`nw-stop${s.blocked ? ' is-blocked' : ''}`}>
           <MIcon name={s.icon} size={20} />
           <div className="sy-label">{s.label}</div>
-          <div className="sy-caption truncate" title={s.detail}>{s.detail ?? '—'}</div>
+          <div className="nw-stop-value" dir="auto" title={s.title}>{s.addressLabel && <span className="sr-only">{s.addressLabel} </span>}{s.detail ?? '—'}</div>
           {s.blocked && <div className="nw-stop-note">{t('Incoming stops here')}</div>}
         </div>
       ))}
@@ -364,30 +368,28 @@ function Fact({ label, value, mono, wait, className }: { label: string; value?: 
   return <div className={className}><dt className="sy-label">{label}</dt><dd className={mono ? 'sy-mono' : 'sy-text'}>{wait ? t('Reading…') : value || t('Not known')}</dd></div>;
 }
 
-function DetailsCard({ f }: { f: NetworkFacts }) {
+function DetailsCard({ f, code }: { f: NetworkFacts; code: NetworkVerdictCode }) {
   const d = f.details;
   const a = f.adapter;
   const kind = a && (a.kind === 'wired' ? t('Cable') : a.kind === 'wireless' ? t('Wi-Fi') : a.kind === 'tunnel' ? t('VPN') : a.name);
   const speed = a?.speedMbps ? (a.speedMbps >= 1000 ? `${fixed(a.speedMbps / 1000, 1)} Gbit/s` : `${a.speedMbps} Mbit/s`) : undefined;
   return (
-    <section className="card sy-card">
-      <div className="card-header sy-head"><div className="sy-head-main"><MIcon name="info" size={16} /><h2 className="card-title">{t('Details')}</h2></div></div>
-      <dl className="nw-facts">
+    <section className="card sy-card nw-details" aria-labelledby="nw-details-title">
+      <header className="card-header sy-head">
+        <h2 className="card-title" id="nw-details-title">{t('Details')}</h2>
+      </header>
+      <NetworkPath f={f} code={code} />
+      <dl className="nw-details-facts">
         <Fact label={t('Connection')} value={[kind, a?.wifiName].filter(Boolean).join(', ')} wait={!d} />
         <Fact label={t('Link speed')} value={speed} wait={!d} />
-        {a?.signalPercent !== undefined && <Fact label={t('Wi-Fi signal')} value={`${a.signalPercent} %`} />}
-        <Fact label={t('Local address')} value={f.localIp} mono />
-        <Fact label={t('Router address')} value={f.gateway} mono />
-        <Fact label={t('Router model')} value={f.router?.model ?? t('Does not answer (UPnP off)')} />
-        {f.router?.wanIp && <Fact label={t('Router’s internet address')} value={f.router.wanIp} mono />}
-        <Fact label={t('Public address')} value={f.publicIp} mono />
-        <Fact label={t('Provider')} value={[f.provider, f.country].filter(Boolean).join(', ')} />
+        <Fact label={t('Wi-Fi signal')} value={a?.signalPercent !== undefined ? `${a.signalPercent} %` : '—'} wait={!d} />
+        <Fact label={t('Delay to the internet')} value={f.latencyMs === undefined ? undefined : `${f.latencyMs} ms`} />
+      </dl>
+      <dl className="nw-details-facts">
         <Fact label={t('DNS servers')} value={f.dns.slice(0, 3).join(', ')} mono />
         <Fact label={t('IPv6')} value={d?.ipv6 ? (d.ipv6Works ? t('Works') : t('Address, no connection')) : t('None')} wait={!d} />
         <Fact label={t('Outgoing UDP')} value={d?.udp === 'same' ? t('Works') : d?.udp === 'changes' ? t('Works, port changes per target') : d?.udp === 'blocked' ? t('Blocked') : undefined} wait={!d} />
-        <Fact label={t('Delay to the internet')} value={f.latencyMs === undefined ? undefined : `${f.latencyMs} ms`} />
         <Fact label={t('Firewall')} value={d?.firewall ? `${d.firewall.name}, ${d.firewall.on ? t('on') : t('off')}` : undefined} wait={!d} />
-        <Fact label="Docker" value={d?.docker ? t('Running') : t('Not running')} wait={!d} />
       </dl>
     </section>
   );

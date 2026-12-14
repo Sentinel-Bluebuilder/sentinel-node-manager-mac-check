@@ -3,7 +3,7 @@ import { ReportLeaders } from '../components/ReportLeaders';
 import { NodeEarningsFacts, NodePlans } from '../components/NodeEarnings';
 import { ReportHistory } from '../components/ReportHistory';
 import type { Route } from '../store/app';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   EARNINGS_RANGES,
   type DeployedNode,
@@ -19,6 +19,7 @@ import { changeAgainst } from '../../../shared/earnings-range';
 import { averageDays } from '../lib/on-record';
 import { nodeHealth } from '../../../shared/node-health';
 import { PageHeader } from '../components/PageHeader';
+import { NodeReportLink } from '../components/NodeReportLink';
 import { MIcon } from '../components/MIcon';
 import { CountryFlag } from '../components/CountryFlag';
 import { EarningsChart, seriesColor } from '../components/EarningsChart';
@@ -32,7 +33,7 @@ import { StatusChip } from './Nodes';
 import { type Msg, dateFormat, msg, numberFormat, t } from '../i18n';
 import { P2PTab, RecentDirectPayments } from './earnings-tabs/P2PTab';
 import { SubscriptionsTab } from './earnings-tabs/SubscriptionsTab';
-import { ReceiptHistoryCheck } from './earnings-tabs/ReceiptHistoryCheck';
+import { FeesExport, FeesTab, useReceiptFeeReport } from './earnings-tabs/FeesTab';
 import { Figure, Segmented, Skeleton, TxLink } from './earnings-tabs/parts';
 import './nodes.css';
 import './earnings.css';
@@ -45,20 +46,22 @@ import './earnings.css';
  * History comes from the earnings ledger (main/services/earnings.ts), which also keeps removed nodes;
  * the two "now" figures come from the live status of each node.
  *
- * Three tabs: everything together, what users paid directly (P2P), and what providers paid for having
- * the nodes in their subscription plans. The last two are in ./earnings-tabs and read only when opened.
+ * Direct payments and Subscriptions read their payment tables when opened. Fees uses the ledger
+ * receipt summary and runs a separate Solana history check when requested.
  *
  * Design standard: capitals only on labels, figures in Outfit Light with the unit in the label,
  * no dot separators, one main action (Claim all).
  */
 
-const TABS = ['all', 'nodes', 'p2p', 'subscriptions', 'withdrawals', 'history', 'details'] as const;
+const TABS = ['all', 'nodes', 'p2p', 'subscriptions', 'fees', 'withdrawals', 'history'] as const;
 type Tab = (typeof TABS)[number];
+const FEES_LABEL = msg('Fees');
 const TAB_KEY = 'earnings.tab';
 
 function savedTab(): Tab {
   try {
-    const v = window.localStorage.getItem(TAB_KEY) as Tab | null;
+    const v = window.localStorage.getItem(TAB_KEY) as Tab | 'details' | null;
+    if (v === 'details') return 'fees';
     return v && TABS.includes(v) ? v : 'all';
   } catch (err) {
     console.warn('earnings: saved tab unavailable', err);
@@ -74,6 +77,7 @@ const clock = dateFormat({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' 
 /** A local hour of the day as a clock time; the date is irrelevant. */
 const hourLabel = (hour: number): string => clock.format(new Date(2024, 0, 1, hour % 24));
 const percent = numberFormat({ style: 'percent', maximumFractionDigits: 0 });
+const withdrawalCount = numberFormat({ maximumFractionDigits: 0 });
 
 function savedRange(): EarningsRange {
   try {
@@ -237,20 +241,32 @@ function Breakdown({ rows, summary, by, setBy }: { rows: readonly Row[]; summary
       </header>
       <div className="er-card-b">
         {by === 'payment' || total > 0 ? (
-          <ul className="er-shares">
+          <table className="er-shares" aria-labelledby="er-from-title">
+            <thead>
+              <tr>
+                <th scope="col">{t(({ payment: msg('Payment'), hosting: msg('Hosting'), country: msg('Country'), server: msg('Server') })[by])}</th>
+                <th scope="col">{t('Earned')} <span className="er-unit">(tDVPN)</span></th>
+                <th scope="col">%</th>
+              </tr>
+            </thead>
+            <tbody>
             {list.map((s, i) => (
-              <li key={s.key}>
-                <span className="er-share-name" title={s.label}>
-                  {s.flag !== undefined && <CountryFlag code={s.flag} />}
-                  <span>{s.label}</span>
-                </span>
-                <span className="er-share-amount">{billingAmount(s.amount, missingBasis && (s.key === 'gb' || s.key === 'hour'))} <small>{missingBasis && !s.amount && s.key !== 'subscription' ? '' : fmtShare(s.amount, total)}</small></span>
-                <span className="er-share-track" aria-hidden>
-                  <i style={{ width: total > 0 && s.amount > 0 ? `${Math.max(1, (s.amount / total) * 100)}%` : 0, background: s.color ?? (by === 'hosting' ? seriesColor(s.key === 'cloud' ? 0 : 1) : seriesColor(0)), opacity: by === 'hosting' || by === 'payment' ? 1 : Math.max(0.35, 1 - i * 0.13) }} />
-                </span>
-              </li>
+              <tr key={s.key}>
+                <th scope="row">
+                  <span className="er-share-name" title={s.label}>
+                    {s.flag !== undefined && <CountryFlag code={s.flag} />}
+                    <span>{s.label}</span>
+                  </span>
+                  <span className="er-share-track" aria-hidden>
+                    <i style={{ width: total > 0 && s.amount > 0 ? `${Math.max(1, (s.amount / total) * 100)}%` : 0, background: s.color ?? (by === 'hosting' ? seriesColor(s.key === 'cloud' ? 0 : 1) : seriesColor(0)), opacity: by === 'hosting' || by === 'payment' ? 1 : Math.max(0.35, 1 - i * 0.13) }} />
+                  </span>
+                </th>
+                <td className="er-share-amount">{billingAmount(s.amount, missingBasis && (s.key === 'gb' || s.key === 'hour'))}</td>
+                <td className="er-share-percent">{missingBasis && !s.amount && s.key !== 'subscription' ? '—' : fmtShare(s.amount, total)}</td>
+              </tr>
             ))}
-          </ul>
+            </tbody>
+          </table>
         ) : (
           <p className="er-none">{t('Nothing was earned in this range.')}</p>
         )}
@@ -276,75 +292,52 @@ interface Row extends EarningsNodeRow {
   perGb?: number;
 }
 
-function EarningsDetailCard({ title, children, fullWidth, footer }: { title: string; children: ReactNode; fullWidth?: boolean; footer?: ReactNode }) {
-  return (
-    <section className={`card${fullWidth ? ' er-detail-wide' : ''}`} aria-label={title}>
-      <header className="card-header"><h2 className="card-title">{title}</h2></header>
-      <dl className="er-detail-list">{children}</dl>
-      {footer}
-    </section>
-  );
-}
-
-function EarningsDetails({ rows, summary, nodeId, payers, comparison, uncollectedNote, withdrawableNote }: {
-  rows: readonly Row[];
-  summary: EarningsSummary;
-  nodeId?: string;
-  payers?: number;
-  comparison: string;
-  uncollectedNote: string;
-  withdrawableNote: string;
-}) {
+function EarningsHistorySummary({ rows, summary }: { rows: readonly Row[]; summary: EarningsSummary }) {
   const earning = rows.filter((r) => r.earned > 0).length;
   const days = averageDays(summary);
   const gb = summary.bytes / 1e9;
-  const receipts = summary.receipts;
-  const reconciliation = summary.receiptReconciliation;
-  // An estimate is fair only when the record covers the range and the range is long enough to average.
+  const change = changeAgainst(summary.earned, summary.previousEarned);
+  const comparison = change === undefined
+    ? summary.previousEarned === 0 && summary.earned > 0 ? t('Nothing in the period before') : undefined
+    : Math.abs(change) < 0.005 ? t('Same as the period before')
+      : change > 0 ? t('{change} more than the period before', { change: percent.format(change) })
+        : t('{change} less than the period before', { change: percent.format(-change) });
   const monthly = days !== undefined && summary.coversRange && summary.range !== '24h' && summary.earned > 0 ? (summary.earned / days) * 30 : undefined;
+
   return (
-    <section className="er-detail-grid" aria-label={t('Earnings details')}>
-      {receipts && (
-        <EarningsDetailCard title={t('Payment receipts')}>
-          <div><dt>{t('Paid on recorded receipts')}</dt><dd>{receipts.count ? fmtTokenDetail(receipts.paid) + ' tDVPN' : '—'}</dd></div>
-          <div><dt>{t('Fees on recorded receipts')}</dt><dd>{receipts.count ? fmtTokenDetail(receipts.fee) + ' tDVPN' : '—'}</dd></div>
-          <div><dt>{t('Net on recorded receipts')}</dt><dd>{receipts.count ? fmtTokenDetail(receipts.net) + ' tDVPN' : '—'}</dd></div>
-          <div><dt>{t('Payment receipts in period')}</dt><dd>{receipts.count}</dd></div>
-          <div><dt>{t('Nodes with receipts in period')}</dt><dd>{receipts.nodes}</dd></div>
-        </EarningsDetailCard>
-      )}
-      <EarningsDetailCard title={t('Traffic')}>
-        <div><dt>{t('Data sold')}</dt><dd>{summary.bytes > 0 ? fmtBytes(summary.bytes) : '—'}</dd></div>
-        <div><dt>{t('Recorded earnings per GB')}</dt><dd>{gb > 0 && summary.earnedWithData !== undefined ? `${fmtTokenDetail(summary.earnedWithData / gb)} tDVPN` : '—'}</dd></div>
-        {summary.earnedWithData !== undefined && (
-          <div title={t('Only earnings recorded in quarter hours with traffic on the same node enter the average.')}>
-            <dt>{t('Earnings outside traffic intervals')}</dt><dd>{fmtTokenDetail(summary.earned - summary.earnedWithData)} tDVPN</dd>
-          </div>
-        )}
-        <div><dt>{t('Average per earning node per day')}</dt><dd>{earning > 0 && days !== undefined ? `${fmtDVPNExact(summary.earned / earning / days)} tDVPN` : '—'}</dd></div>
-      </EarningsDetailCard>
-      <EarningsDetailCard title={t('Comparison and forecast')}>
-        <div>
-          <dt>{t('Previous period')}</dt>
-          <dd>{summary.previousEarned === undefined ? '—' : fmtDVPNExact(summary.previousEarned) + ' tDVPN'}<small className="er-detail-note">{comparison}</small></dd>
-        </div>
-        {monthly !== undefined && <div><dt>{t('Estimate for 30 days, at the rate of this range')}</dt><dd>{t('About {amount} tDVPN', { amount: fmtDVPNExact(monthly) })}</dd></div>}
-      </EarningsDetailCard>
-      <EarningsDetailCard title={t('Latest reading')}>
-        <div><dt>{t('Users with an open payment channel')}</dt><dd>{payers ?? '—'}</dd></div>
-        <div><dt>{t('Not collected yet')}</dt><dd className="er-detail-note">{uncollectedNote}</dd></div>
-        <div><dt>{t('Ready to withdraw')}</dt><dd className="er-detail-note">{withdrawableNote}</dd></div>
-      </EarningsDetailCard>
-      <EarningsDetailCard title={t('Record coverage')} fullWidth footer={receipts && (
-        <ReceiptHistoryCheck key={`${nodeId ?? 'fleet'}:${summary.range}`} range={summary.range} end={summary.end} nodeId={nodeId} />
-      )}>
-        <div><dt>{t('On record since')}</dt><dd>{summary.firstAt ? day.format(summary.firstAt) : '—'}</dd></div>
-        <div><dt>{t('Earned in total')}</dt><dd>{fmtDVPNExact(summary.lifetime)} tDVPN</dd></div>
-        {!!reconciliation?.nodes && <div><dt>{t('Nodes with matching recorded totals')}</dt><dd>{reconciliation.matchedNodes} / {reconciliation.nodes}</dd></div>}
-        {!!receipts?.gaps?.inPeriod && <div><dt>{t('Incomplete transaction logs in period')}</dt><dd>{receipts.gaps.inPeriod}</dd></div>}
-        {!!receipts?.gaps?.undated && <div><dt>{t('Unavailable transaction logs without dates')}</dt><dd>{receipts.gaps.undated}</dd></div>}
-      </EarningsDetailCard>
-    </section>
+    <details className="er-history-summary">
+      <summary>{t('Selected period')} · {t(RANGE_LABEL[summary.range])}</summary>
+      <div className="er-history-stats">
+        <section aria-label={t('Comparison and forecast')}>
+          <h3>{t('Comparison and forecast')}</h3>
+          <dl className="er-detail-list">
+            <div><dt>{t('On record since')}</dt><dd>{summary.firstAt === undefined ? '—' : day.format(summary.firstAt)}</dd></div>
+            <div><dt>{t('Earned in total')}</dt><dd>{fmtDVPNExact(summary.lifetime)} tDVPN</dd></div>
+            <div>
+              <dt>{t('Previous period')}</dt>
+              <dd>
+                {summary.previousEarned === undefined ? '—' : fmtDVPNExact(summary.previousEarned) + ' tDVPN'}
+                {comparison && <small className="er-detail-note">{comparison}</small>}
+              </dd>
+            </div>
+            {monthly !== undefined && <div><dt>{t('Estimate for 30 days, at the rate of this range')}</dt><dd>{t('About {amount} tDVPN', { amount: fmtDVPNExact(monthly) })}</dd></div>}
+          </dl>
+        </section>
+        <section aria-label={t('Traffic')}>
+          <h3>{t('Traffic')}</h3>
+          <dl className="er-detail-list">
+            <div><dt>{t('Data sold')}</dt><dd>{summary.bytes > 0 ? fmtBytes(summary.bytes) : '—'}</dd></div>
+            <div><dt>{t('Recorded earnings per GB')}</dt><dd>{gb > 0 && summary.earnedWithData !== undefined ? fmtTokenDetail(summary.earnedWithData / gb) + ' tDVPN' : '—'}</dd></div>
+            {summary.earnedWithData !== undefined && (
+              <div title={t('Only earnings recorded in quarter hours with traffic on the same node enter the average.')}>
+                <dt>{t('Earnings outside traffic intervals')}</dt><dd>{fmtTokenDetail(summary.earned - summary.earnedWithData)} tDVPN</dd>
+              </div>
+            )}
+            <div><dt>{t('Average per earning node per day')}</dt><dd>{earning > 0 && days !== undefined ? fmtDVPNExact(summary.earned / earning / days) + ' tDVPN' : '—'}</dd></div>
+          </dl>
+        </section>
+      </div>
+    </details>
   );
 }
 
@@ -355,7 +348,7 @@ function RemovalBalances({ nodes, statuses }: { nodes: readonly DeployedNode[]; 
     <time className="tbl-sub" dateTime={new Date(stamp).toISOString()}>{day.format(stamp)}, {time.format(stamp)}</time>
   ) : <small className="tbl-sub">{t('Reading time unavailable')}</small>;
   if (!nodes.length) return null;
-  return <details className="card er-card er-removal">
+  return <details open className="card er-card er-removal">
     <summary>{t('Node balances in removal (excluding bond): {amount} tDVPN', { amount: withdrawableText(nodes, statuses) })}</summary>
     <div className="report-scroll">
       <table className="tbl er-table">
@@ -374,7 +367,7 @@ function RemovalBalances({ nodes, statuses }: { nodes: readonly DeployedNode[]; 
         })}</tbody>
       </table>
     </div>
-    {pager.pageCount > 1 && <TablePager pager={pager} compact allowJump />}
+    <TablePager pager={pager} allowJump />
   </details>;
 }
 
@@ -468,13 +461,25 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
   }, [rows, filter, search, sort]);
   const idleCount = useMemo(() => rows.filter(idle).length, [rows]);
   const pager = usePager(shown.length, 'earnings.nodes.pageSize', initial?.page);
+  const tableScroll = useRef<HTMLDivElement>(null);
+  const hasRows = shown.length > 0;
+  useLayoutEffect(() => {
+    const scroll = tableScroll.current;
+    const header = scroll?.querySelector('thead');
+    if (!scroll || !header) return;
+    // Wrapped headings take a different amount of space at each window width and locale.
+    const measure = () => scroll.style.setProperty('--er-heading-height', `${header.getBoundingClientRect().height}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, [hasRows, pager.page, pager.pageSize]);
   useEffect(() => {
-    const main=document.querySelector('main');
-    if(main) main.scrollTop=initial?.scroll ?? 0;
+    if (tableScroll.current) tableScroll.current.scrollTop = initial?.scroll ?? 0;
   }, []);
   function rememberList() {
     const route=useApp.getState().route;
-    if(route.name==='earnings') useApp.setState({route:{...route,list:{filter,search,sort,page:pager.page,scroll:document.querySelector('main')?.scrollTop ?? 0}}});
+    if(route.name==='earnings') useApp.setState({route:{...route,list:{filter,search,sort,page:pager.page,scroll:tableScroll.current?.scrollTop ?? 0}}});
   }
   const exportNodes = () => ({
     columns: 'node_id node host country earned_tdvpn p2p_tdvpn subscriptions_tdvpn data_bytes tdvpn_per_gb waiting_tdvpn ready_to_withdraw_tdvpn lifetime_tdvpn ready_status hosting removed_at range from_utc through_exclusive_utc waiting_fee_basis waiting_observed_at_utc'.split(' '),
@@ -498,9 +503,10 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
     </th>
   );
   return (
-    <section className="card er-card" aria-labelledby="er-nodes-title">
+    <section className="card er-card er-inventory" aria-labelledby="er-nodes-title">
       <header className="card-header er-card-h">
-        <h2 className="card-title" id="er-nodes-title">{t('Earnings by node')}</h2>
+        <div><h2 className="card-title" id="er-nodes-title">{t('Earnings by node')}</h2>
+          <p className="node-report-hint">{t('Select a node to open its report.')}</p></div>
         <div className="er-tools">
           <ReportExport disabled={!shown.length} name={'earnings-nodes-'+range} table={exportNodes} />
           <Segmented label={t('Filter by hosting')} value={filter} onChange={setFilter}
@@ -529,7 +535,8 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
       {shown.length === 0 ? (
         <p className="er-none er-none-pad">{rows.length === 0 ? t('No nodes yet.') : t('No nodes match.')}</p>
       ) : (
-        <table className="tbl tbl-tall er-table">
+        <div className="er-inventory-scroll" ref={tableScroll} key={`${pager.page}-${pager.pageSize}`}>
+        <table className="tbl er-table er-inventory-table">
           <thead>
             <tr>
               {head('moniker', t('Node'), 'er-l')}
@@ -540,9 +547,8 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
               <th scope="col" className="er-l er-c-trend">{t('Trend')}</th>
               {head('bytes', t('Data sold'), 'er-r er-c-data')}
               {head('perGb', t('Per GB'), 'er-r er-c-rate')}
-              {head('waiting', t('Not collected yet'), 'er-r er-c-waiting')}
+              {head('waiting', t('Not collected'), 'er-r er-c-waiting')}
               {head('ready', t('Ready to withdraw'), 'er-r')}
-              <th scope="col"><span className="sr-only">{t('Actions')}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -550,21 +556,17 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
               const where = [r.country ? countryName(r.country) : '', place(r)].filter(Boolean).join(', ');
               const open = () => {
                 rememberList();
-                navigate({name:'earnings',nodeId:r.nodeId,moniker:r.moniker,range,tab:'all'});
+                if (r.node) {
+                  navigate({ name: 'node-details', id: r.nodeId, section: 'Earnings', reports: { range } });
+                } else {
+                  navigate({ name: 'earnings', nodeId: r.nodeId, moniker: r.moniker, range, tab: 'all' });
+                }
               };
+              const openLabel = `${t(r.node ? 'Open node' : 'Earnings')} · ${r.moniker}`;
               return (
                 <tr key={r.nodeId} onClick={open} className="er-open">
                   <td className="er-l er-node">
-                    {(
-                      // The row opens by mouse; this button is the same action for the keyboard.
-                      <button type="button" className="tbl-line er-name er-name-open" title={r.moniker} aria-label={t('Open {moniker}', { moniker: r.moniker })}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          open();
-                        }}>
-                        {r.moniker}
-                      </button>
-                    )}
+                    <NodeReportLink name={r.moniker} label={openLabel} onOpen={open} />
                     <span className="tbl-sub er-where" title={where}>
                       {r.country && <CountryFlag code={r.country} />}
                       <span>{where || '—'}</span>
@@ -593,25 +595,27 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
                     {r.waiting === undefined ? '—' : fmtDVPNExact(r.waiting)}
                   </td>
                   <td className="er-r" title={r.status?.revenueReadAt ? t('Read {when}', { when: relativeTime(r.status.revenueReadAt) }) : r.readyUnread}>
-                    {r.readyText}
-                  </td>
-                  <td className="er-r er-act">
-                    {r.node && canWithdraw(r.node) && (
-                      <button type="button" className="btn btn-secondary btn-sm" disabled={busy || !(hasWithdrawableAmount(r.ready))}
-                        title={hasWithdrawableAmount(r.ready) ? t('Withdraw {amount} tDVPN to your wallet', { amount: r.readyText }) : r.readyUnread ?? t('Nothing to withdraw yet.')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onWithdraw(r.node!);
-                        }}>
-                        {t('Withdraw')}
-                      </button>
-                    )}
+                    <div className="er-inventory-ready">
+                      <span>{r.readyText}</span>
+                      {r.node && canWithdraw(r.node) && hasWithdrawableAmount(r.ready) && (
+                        <button type="button" className="er-inventory-withdraw" disabled={busy}
+                          aria-label={t('Withdraw {amount} tDVPN to your wallet', { amount: r.readyText })}
+                          title={t('Withdraw {amount} tDVPN to your wallet', { amount: r.readyText })}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onWithdraw(r.node!);
+                          }}>
+                          <MIcon name="send_money" size={19} weight={500} aria-hidden />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+        </div>
       )}
       {shown.length > 0 && <TablePager pager={pager} allowJump />}
     </section>
@@ -620,13 +624,15 @@ function NodesCard({ initial, rows, summary, busy, onWithdraw }: { initial?: Ear
 
 // ─── Payouts ───
 
-function HistoryCard({ payouts, countLabel, onExport }: { payouts: readonly Payout[]; countLabel: string; onExport: (what: EarningsExport) => void }) {
+function HistoryCard({ payouts, count, onExport }: { payouts: readonly Payout[]; count: number; onExport: (what: EarningsExport) => void }) {
 
   const pager = usePager(payouts.length, 'earnings.payouts.pageSize');
   return (
     <section className="card er-card" aria-label={t('Withdrawals')}>
       <header className="card-header er-card-h">
-        <h2 className="card-title">{t('Withdrawals')} <span className="er-count">{countLabel}</span></h2>
+        <h2 className="card-title er-withdrawals-title">
+          {t('Withdrawals')} <span className="er-withdrawals-count">{withdrawalCount.format(count)}</span>
+        </h2>
         <button type="button" className="btn btn-ghost btn-sm" onClick={()=>onExport('payouts')} disabled={!payouts.length}>
           <MIcon name="download" size={14} />{t('Export this table')}
         </button>
@@ -695,10 +701,11 @@ export function Earnings({ report, onReportChange }: {
   const [range, setRangeState] = useState<EarningsRange>(()=>report?.range??savedRange());
   const [breakdown, setBreakdown] = useState<BreakdownBy>('payment');
   const [split, setSplit] = useState<EarningsSplit>('payment');
-  const [tab, setTabState] = useState<Tab>(()=>report?.tab??(nodeId?"all":savedTab()));
+  const [tab, setTabState] = useState<Tab>(() => report?.tab === 'details' ? 'fees' : report?.tab ?? (nodeId ? 'all' : savedTab()));
   const [refreshes, setRefreshes] = useState(0);
   const [busy, setBusy] = useState(false);
   const { summary, rows: ledger, payouts, state, reload, error } = useEarningsData(range, split,nodeId);
+  const feeReport = useReceiptFeeReport(tab === 'fees' ? summary : null, nodeId);
 
   const setTab = (next: Tab) => {
     setTabState(next);
@@ -814,9 +821,11 @@ export function Earnings({ report, onReportChange }: {
       <button type="button" className="btn btn-secondary" onClick={refresh} title={t('Read the nodes and the chain again')}>
         <MIcon name="refresh" size={15} />{t('Refresh')}
       </button>
-      <button type="button" className="btn btn-secondary" disabled={!summary} onClick={() => void exportCsv()} title={t('Save earnings per node per day as a CSV file')}>
-        <MIcon name="download" size={15} />{t('Export CSV')}
-      </button>
+      {tab === 'fees' ? <FeesExport summary={summary} nodeId={nodeId} totals={feeReport.data?.receipts} /> : (
+        <button type="button" className="btn btn-secondary" disabled={!summary} onClick={() => void exportCsv()} title={t('Save earnings per node per day as a CSV file')}>
+          <MIcon name="download" size={15} />{t('Export CSV')}
+        </button>
+      )}
       {/* With no nodes the page's one main action is Deploy node. */}
       {nodes.length > 0 && (
         <button type="button" className="btn btn-primary" disabled={busy || claimable.length === 0} onClick={() => void withdraw(claimable)}
@@ -829,13 +838,21 @@ export function Earnings({ report, onReportChange }: {
   );
 
   const tabs = (
-    <nav className="workspace-nav report-nav" aria-label={t('Earnings')}>{TABS.filter(name=>!nodeId||name!=='nodes').map(name=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>setTab(name)}>{t(({all:'Overview',nodes:'Nodes',p2p:'Direct payments',subscriptions:'Subscriptions',withdrawals:'Withdrawals',history:'History',details:'Details'})[name])}</button>)}</nav>
+    <nav className="workspace-nav report-nav" aria-label={t('Earnings')}>{TABS.filter(name=>!nodeId||name!=='nodes').map(name=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>setTab(name)}>{t(({all:'Overview',nodes:'Nodes',p2p:'Direct payments',subscriptions:'Subscriptions',fees:FEES_LABEL,withdrawals:'Withdrawals',history:'History'})[name])}</button>)}</nav>
   );
-  if (!summary) {
-    return (
-      <div className="er-page">
+  const renderPage = (content: ReactNode, layoutClass?: string) => (
+    <div className={layoutClass ? "er-page er-earnings-page " + layoutClass : "er-page er-earnings-page"}>
+      <div className="er-page-heading">
         {header}
-        <div className="er-tabs">{tabs}</div>
+        {tabs}
+      </div>
+      {content}
+    </div>
+  );
+
+  if (!summary) {
+    return renderPage(
+      <>
         {state === 'error' ? (
           <div className="card">
             <div className="empty-state">
@@ -853,42 +870,23 @@ export function Earnings({ report, onReportChange }: {
           </>
         )}
         {nodeId && state === 'error' && <NodeEarningsFacts nodeId={nodeId} />}
-      </div>
+      </>
     );
   }
 
   if (!nodeId && tab === 'all' && nodes.length === 0 && rows.length === 0 && payouts.length === 0 && !(summary.lifetime > 0)) {
-    return (
-      <div className="er-page">
-        {header}
-        <div className="er-tabs">{tabs}</div>
-        <div className="card">
-          <div className="empty-state">
-            <span className="er-empty-icon"><MIcon name="paid" size={24} /></span>
-            <div className="empty-state-title">{t('No earnings yet')}</div>
-            <div className="empty-state-body">{t('Deploy a node to start earning tDVPN. What it earns is recorded here from its first payment.')}</div>
-            <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'deploy-local' })}>{t('Deploy node')}</button>
-          </div>
+    return renderPage(
+      <div className="card">
+        <div className="empty-state">
+          <span className="er-empty-icon"><MIcon name="paid" size={24} /></span>
+          <div className="empty-state-title">{t('No earnings yet')}</div>
+          <div className="empty-state-body">{t('Deploy a node to start earning tDVPN. What it earns is recorded here from its first payment.')}</div>
+          <button type="button" className="btn btn-primary" onClick={() => navigate({ name: 'deploy-local' })}>{t('Deploy node')}</button>
         </div>
       </div>
     );
   }
 
-  const change = changeAgainst(summary.earned, summary.previousEarned);
-  const comparison =
-    change === undefined
-      ? summary.previousEarned === 0 && summary.earned > 0
-        ? t('Nothing in the period before')
-        : summary.firstAt
-          ? t('On record since {date}', { date: day.format(summary.firstAt) })
-          : t('No reading yet')
-      : Math.abs(change) < 0.005
-        ? t('Same as the period before')
-        : change > 0
-          ? t('{change} more than the period before', { change: percent.format(change) })
-          : t('{change} less than the period before', { change: percent.format(-change) });
-
-  const withdrawals = summary.payouts === 1 ? t('{count} withdrawal', { count: 1 }) : t('{count} withdrawals', { count: summary.payouts });
   const stale = state === 'error' && (
     <p className="er-stale" role="status">
       <MIcon name="error" size={15} />
@@ -896,49 +894,42 @@ export function Earnings({ report, onReportChange }: {
       <button type="button" className="er-link" onClick={reload}>{t('Retry')}</button>
     </p>
   );
-  if (tab === 'details') {
-    return (
-      <div className="er-page">
-        {header}
-        {tabs}
-        {stale}
-        <EarningsDetails rows={rows} summary={summary} nodeId={nodeId} payers={now.payers}
-          comparison={comparison} uncollectedNote={voucherCaption} withdrawableNote={withdrawableNote} />
-      </div>
-    );
+  if (tab === 'fees') {
+    return renderPage(<>{stale}<FeesTab summary={summary} nodeId={nodeId} report={feeReport} onPayment={setTab} /></>);
   }
   if (tab === 'withdrawals') {
-    return (
-      <div className="er-page">
-        {header}
-        {tabs}
+    return renderPage(
+      <>
         {stale}
+        <HistoryCard payouts={payouts} count={summary.payouts} onExport={what => void exportCsv(what)} />
         <RemovalBalances nodes={removing} statuses={liveStatuses} />
-        <HistoryCard payouts={payouts} countLabel={withdrawals} onExport={what => void exportCsv(what)} />
-      </div>
+      </>
     );
   }
-  if (tab==='history'||tab==='nodes') return <div className="er-page">{header}{tabs}{tab==='history'?<ReportHistory exportMonthly={()=>void exportCsv('months')} view={historyView} onChange={updateHistory} report="earnings" range={range} nodeId={nodeId} refresh={refreshes}/>:<NodesCard initial={report?.list} rows={rows} summary={summary} busy={busy} onWithdraw={n=>void withdraw([n])}/>}</div>;
+  if (tab === 'history') {
+    return renderPage(
+      <>
+        {stale}
+        <ReportHistory exportMonthly={() => void exportCsv('months')} view={historyView} onChange={updateHistory}
+          report="earnings" range={range} nodeId={nodeId} refresh={refreshes}
+          context={<EarningsHistorySummary rows={rows} summary={summary} />} />
+      </>
+    );
+  }
+  if (tab === 'nodes') {
+    return renderPage(<NodesCard initial={report?.list} rows={rows} summary={summary} busy={busy} onWithdraw={n => void withdraw([n])} />, 'er-inventory-page');
+  }
   if (tab !== 'all') {
     const asked = now.asked > 0;
-    return (
-      <div className="er-page">
-        {header}
-        <div className="er-tabs">{tabs}</div>
-        {tab === 'p2p' ? (
-          <P2PTab nodeId={nodeId} key={range} range={range} refresh={refreshes} now={{ waiting: asked ? Math.max(0, now.waiting - now.leases) : undefined, payers: now.payers, coverage:readingCoverage, voucherCaption }} onExport={(what, node, search, endAt) => void exportCsv(what, node, search, endAt)} />
-        ) : (
-          <SubscriptionsTab nodeId={nodeId} key={range} range={range} refresh={refreshes} waiting={asked ? now.leases : undefined} voucherCaption={voucherCaption} onExport={(what, node, search, endAt) => void exportCsv(what, node, search, endAt)} />
-        )}
-      </div>
-    );
+    return renderPage(tab === 'p2p' ? (
+      <P2PTab nodeId={nodeId} key={range} range={range} refresh={refreshes} now={{ waiting: asked ? Math.max(0, now.waiting - now.leases) : undefined, payers: now.payers, coverage: readingCoverage, voucherCaption }} onExport={(what, node, search, endAt) => void exportCsv(what, node, search, endAt)} />
+    ) : (
+      <SubscriptionsTab nodeId={nodeId} key={range} range={range} refresh={refreshes} waiting={asked ? now.leases : undefined} voucherCaption={voucherCaption} onExport={(what, node, search, endAt) => void exportCsv(what, node, search, endAt)} />
+    ));
   }
 
-  return (
-    <div className={nodeId ? 'er-page' : 'er-page report-overview-page'}>
-      {header}
-      <div className="er-tabs">{tabs}</div>
-
+  return renderPage(
+    <>
       {stale}
 
       <section className="er-strip report-summary" aria-label={t('Earnings summary')}>
@@ -969,6 +960,7 @@ export function Earnings({ report, onReportChange }: {
               rows={[...rows].sort((a, b) => b.earned - a.earned).slice(0, 5).map(r => ({
                 id: r.nodeId,
                 name: r.moniker,
+                country: r.country,
                 place: [r.country && countryName(r.country), place(r)].filter(Boolean).join(' · '),
                 values: [
                   fmtDVPNExact(r.earned),
@@ -987,6 +979,7 @@ export function Earnings({ report, onReportChange }: {
       </div>
 
       {nodeId&&<><RecentDirectPayments key={range} nodeId={nodeId} range={range} refresh={refreshes} viewAll={()=>setTab('p2p')}/><NodePlans nodeId={nodeId} refresh={refreshes}/></>}
-    </div>
+    </>,
+    nodeId ? undefined : 'report-overview-page'
   );
 }

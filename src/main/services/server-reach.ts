@@ -29,10 +29,10 @@ if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; t
   for proto in tcp udp; do firewall-cmd -q --add-port=${first}-${last}/$proto --timeout=${RULES_LIVE_S} || true; done
 fi
 if command -v iptables >/dev/null; then
+  ( sleep ${RULES_LIVE_S}; iptables -w 5 -S INPUT | grep -F ${tag} | sed 's/^-A/-D/' | while read -r rule; do iptables -w 5 $rule; done ) >/dev/null 2>&1 </dev/null &
   for p in ${ports.join(' ')}; do for proto in tcp udp; do
     iptables -w 5 -I INPUT -p $proto --dport $p -m comment --comment ${tag} -j ACCEPT || exit 0
   done; done
-  ( sleep ${RULES_LIVE_S}; iptables -w 5 -S INPUT | grep -F ${tag} | sed 's/^-A/-D/' | while read -r rule; do iptables -w 5 $rule; done ) >/dev/null 2>&1 </dev/null &
   echo "COUNTS yes"
 fi
 exit 0
@@ -61,7 +61,12 @@ async function measure(client: Client, address: string, ports: readonly number[]
 
   const rules = /^COUNTS yes$/m.test(opened);
   const count = async (): Promise<string> => runAsRoot(client, countScript(tag, rules), 20_000);
-  const noPorts = async (): Promise<number> => Number(/NOPORTS (\d+)/.exec(await count())?.[1] ?? NaN);
+  const noPorts = async (): Promise<number> => {
+    const n = /NOPORTS (\d+)/.exec(await count())?.[1];
+    // Not "nothing arrived": a server that cannot count proves nothing.
+    if (!n) throw new Error('the server does not count UDP packets');
+    return Number(n);
+  };
 
   const tcp = Promise.all(ports.map(async (p) => ((await tcpProbe(address, p, 5_000)).state === 'silent' ? p : 0)));
   let udpMissing = [...ports];

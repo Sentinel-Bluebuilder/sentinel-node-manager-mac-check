@@ -1,4 +1,4 @@
-import { subscriptionsForNode } from '../../../../shared/payments';
+import { filterProviders, subscriptionsForNode } from '../../../../shared/payments';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EarningsExport, EarningsRange } from '../../../../shared/types';
 import type { LeaseRow, LeaseState, PlanRow, ProviderRow, SubscriptionsView } from '../../../../shared/payments';
@@ -131,7 +131,7 @@ function LeasesTable({ leases }: { leases: readonly LeaseRow[] }) {
   );
 }
 
-function ProviderBlock({ provider, names }: { provider: ProviderRow; names: ReadonlyMap<string, string> }) {
+function ProviderBlock({ provider, names, onIsolate }: { provider: ProviderRow; names: ReadonlyMap<string, string>; onIsolate?: () => void }) {
   const seen = provider.plans.reduce<number | undefined>((last, p) => (p.confirmedAt && (!last || p.confirmedAt > last) ? p.confirmedAt : last), undefined);
   const now = provider.leases.filter((l) => l.state !== 'ended');
   const nodes = new Set(now.filter((l) => l.state !== 'closing').map((l) => l.nodeId)).size;
@@ -139,6 +139,9 @@ function ProviderBlock({ provider, names }: { provider: ProviderRow; names: Read
     <section className="er-provider" aria-label={t('Provider {address}', { address: shortAddr(provider.address, 4, 4) })}>
       <header className="er-provider-h">
         <span className="er-provider-name">{t('Provider')} <Address address={provider.address} /></span>
+        {onIsolate && <button type="button" className="btn btn-ghost btn-sm er-provider-only" onClick={onIsolate}>
+          <MIcon name="filter_alt" size={14} />{t('Only this provider')}
+        </button>}
         <span className="er-provider-count">{t('Plans: {plans}, your nodes: {nodes}', { plans: provider.plans.length, nodes })}</span>
         <span className="er-provider-sum">{t('Expected in 30 days')} <strong>{fmtDVPNExact(provider.next30Days)}</strong> tDVPN</span>
       </header>
@@ -159,10 +162,10 @@ function ProviderBlock({ provider, names }: { provider: ProviderRow; names: Read
 
 // ─── By node ───
 
-function ByNode({ view, names, nodeId }: { nodeId?:string; view: SubscriptionsView; names: ReadonlyMap<string, string> }) {
+function ByNode({ providers, names, nodeId }: { nodeId?:string; providers: ProviderRow[]; names: ReadonlyMap<string, string> }) {
   const rows = useMemo(() => {
     const out = new Map<string, { id: string; leases: LeaseRow[]; plans: PlanRow[] }>();
-    for (const p of view.providers) {
+    for (const p of providers) {
       for (const l of p.leases) {
         const row = out.get(l.nodeId) ?? { id: l.nodeId, leases: [], plans: [] };
         row.leases.push(l);
@@ -176,7 +179,7 @@ function ByNode({ view, names, nodeId }: { nodeId?:string; view: SubscriptionsVi
       }
     }
     return [...out.values()].sort((a, b) => (names.get(a.id) ?? '').localeCompare(names.get(b.id) ?? ''));
-  }, [view, names,nodeId]);
+  }, [providers, names,nodeId]);
   const sum = (leases: readonly LeaseRow[], key: 'earned' | 'next30Days') => leases.reduce((s, l) => s + l[key], 0);
   const pager=usePager(rows.length,'earnings.leasedNodes.pageSize');
   return (
@@ -250,6 +253,8 @@ type View = 'plan' | 'node';
 export function SubscriptionsTab({ range, nodeId, refresh, waiting, voucherCaption, onExport }: { range: EarningsRange; nodeId?:string; refresh: number; waiting?: number; voucherCaption?:string; onExport: (what: EarningsExport, node?: string, search?: string, endAt?: number) => void }) {
   const [section,setSection]=useState<'leases'|'payments'>('leases');
   const [by, setBy] = useState<View>('plan');
+  const [search, setSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const nodes = useApp((s) => s.nodes);
   const summary = useTypeSummary('subscription', range, refresh,nodeId);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a Refresh click must read again
@@ -261,7 +266,16 @@ export function SubscriptionsTab({ range, nodeId, refresh, waiting, voucherCapti
     forced.current = refresh;
     return window.api.earnings.subscriptions(force).then(view=>nodeId?subscriptionsForNode(view,nodeId):view);
   }, [refresh,nodeId]));
-  const providerPager=usePager(view.data?.providers.length??0,'earnings.providers.pageSize');
+  const providers = useMemo(() => filterProviders(view.data?.providers ?? [], search), [view.data, search]);
+  const providerPager = usePager(providers.length, 'earnings.providers.pageSize');
+  function changeSearch(value: string) {
+    providerPager.setPage(0);
+    setSearch(value);
+  }
+  function clearSearch() {
+    changeSearch('');
+    searchInput.current?.focus();
+  }
   const { reload } = view;
   // The answer can be what is on record while the chain is still being read: look again soon.
   const reading = view.data?.reading;
@@ -301,11 +315,11 @@ export function SubscriptionsTab({ range, nodeId, refresh, waiting, voucherCapti
       {v.stale ? (
         <StaleLine text={readWhen ? t('Solana could not be read now. Plans and leases are from {when}.', { when: readWhen }) : t('Solana could not be read, so plans and leases are missing.')} onRetry={retry} />
       ) : (summary.failed || view.failed) && <StaleLine text={t('The earnings could not be read again. These figures may be old.')} onRetry={retry} error={summary.error ?? view.error} />}
-      <section className="er-strip" aria-label={t('Subscriptions summary')}>
-        <Figure label={t('Earned')} value={fmtDVPNExact(s.earned)} caption={t('Paid by providers, after the fee')} />
-        <Figure label={t('Not collected yet')} value={waiting === undefined ? '—' : fmtDVPNExact(waiting)} caption={voucherCaption ?? t('Paid by providers, still at the nodes')} />
-        <Figure label={t('Expected in 30 days')} value={fmtDVPNExact(v.next30Days)} caption={forecast + ' · ' + feeBasis} />
-        <Figure label={t('Remaining lease funding')} value={fmtDVPNExact(v.funded)} caption={feeBasis} />
+      <section className="er-strip report-summary" aria-label={t('Subscriptions summary')}>
+        <Figure label={t('Earned')} value={fmtDVPNExact(s.earned)} hint={t('Paid by providers, after the fee')} />
+        <Figure label={t('Not collected yet')} value={waiting === undefined ? '—' : fmtDVPNExact(waiting)} hint={voucherCaption ?? t('Paid by providers, still at the nodes')} />
+        <Figure label={t('Expected in 30 days')} value={fmtDVPNExact(v.next30Days)} hint={forecast + ' · ' + feeBasis} />
+        <Figure label={t('Remaining lease funding')} value={fmtDVPNExact(v.funded)} hint={feeBasis} />
       </section>
       {s.byType.unsorted > 0 && <UnsortedLine amount={fmtDVPNExact(s.byType.unsorted)} />}
 
@@ -314,8 +328,15 @@ export function SubscriptionsTab({ range, nodeId, refresh, waiting, voucherCapti
         <header className="card-header er-card-h">
           <h2 className="card-title" id="er-plans-title">{t('Plans with your nodes')}</h2>
           <div className="er-tools">
+            {v.providers.length > 0 && <div className="act-search er-provider-search">
+              <span className="act-search-ic" aria-hidden="true"><MIcon name="search" size={16} /></span>
+              <input ref={searchInput} className="field-input" value={search} spellCheck={false}
+                placeholder={t('Search provider, plan or node')} aria-label={t('Search provider, plan or node')}
+                onChange={event => changeSearch(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') clearSearch(); }} />
+              {search && <button type="button" className="act-clear" aria-label={t('Clear search')} onClick={clearSearch}><MIcon name="close" size={14} /></button>}
+            </div>}
             <Segmented label={t('Group plans by')} value={by} onChange={setBy} options={[['plan', t('Provider')], ['node', t('By node')]]} />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onExport('leases')} disabled={v.providers.length === 0}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => onExport('leases', nodeId, search.trim() || undefined)} disabled={providers.length === 0}>
               <MIcon name="download" size={14} />{t('Export this table')}
             </button>
           </div>
@@ -330,10 +351,17 @@ export function SubscriptionsTab({ range, nodeId, refresh, waiting, voucherCapti
             <div className="empty-state-title">{v.reading && !v.readAt ? t('Reading the plans from Solana…') : t('Your nodes are in no subscription plan')}</div>
             <div className="empty-state-body">{t('A provider sells plans to subscribers and pays the nodes in them. Once a provider adds your node, the plan and its income show up here.')}</div>
           </div>
-        ) : by === 'node' ? <ByNode view={v} names={names} nodeId={nodeId} /> : <>{v.providers.slice(providerPager.rowStart,providerPager.rowEnd).map((p) => <ProviderBlock key={p.address} provider={p} names={names} />)}{providerPager.pageCount>1&&<TablePager pager={providerPager} compact allowJump/>}</>}
+        ) : providers.length === 0 ? <p className="er-none er-none-pad" role="status">{t('No matching providers')}</p>
+          : by === 'node' ? <ByNode key={search.trim()} providers={providers} names={names} nodeId={nodeId} />
+          : <>{providers.slice(providerPager.rowStart, providerPager.rowEnd).map(p =>
+            <ProviderBlock key={p.address} provider={p} names={names} onIsolate={providers.length > 1 ? () => {
+              changeSearch(p.address);
+              searchInput.current?.focus();
+            } : undefined} />
+          )}{providerPager.pageCount > 1 && <TablePager pager={providerPager} compact allowJump />}</>}
       </section>
 
-      {v.unleased.length > 0 && <Unleased view={v} keep={s.feeBps === undefined ? undefined : 1 - s.feeBps / 10_000} />}
+      {!search.trim() && v.unleased.length > 0 && <Unleased view={v} keep={s.feeBps === undefined ? undefined : 1 - s.feeBps / 10_000} />}
       </>}
       {section==='payments'&&<>
       {(s.earned > 0 || v.providers.length > 0) && <ChartCard title={t('Subscription earnings over time')} summary={s} />}

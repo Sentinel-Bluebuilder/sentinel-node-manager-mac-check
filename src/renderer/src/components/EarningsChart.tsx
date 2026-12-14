@@ -6,6 +6,7 @@ import { averageDays } from '../lib/on-record';
 import { countryName } from '../lib/country-name';
 import { fmtDVPNExact } from '../lib/format';
 import { dateFormat, numberFormat, t } from '../i18n';
+import { LegendStyleSelect, ReportChartLegend } from './ReportChartLegend';
 
 // ─── Earnings over time ───
 // Stacked bars, one per hour, day or week. The figures above the plot carry the reading, so the
@@ -71,24 +72,18 @@ export function EarningsChart({ summary, height = 220, note }: Props) {
 
   return (
     <div className="er-chart">
-      <dl className="er-chart-summary">
-        {keys.length > 1 && keys.map((k, i) => (
-          <div key={k}>
-            <dt><i style={{ background: seriesColor(i, k) }} />{seriesName(k)}</dt>
-            <dd>{fmtDVPNExact(totals[i])}</dd>
-          </div>
-        ))}
-        <div>
-          <dt>{t('Average per day')}</dt>
-          <dd>{days === undefined ? '—' : fmtDVPNExact(summary.earned / days)}</dd>
-        </div>
-        {best && (
-          <div>
-            <dt>{bucket === 'hour' ? t('Best hour') : bucket === 'day' ? t('Best day') : t('Best week')}</dt>
-            <dd>{fmtDVPNExact(sum(best.values))} <small>{barLabel(best, bucket)}</small></dd>
-          </div>
-        )}
-      </dl>
+      <ReportChartLegend
+        entries={[
+          ...(keys.length > 1 ? keys.map((key, i) => ({
+            id: key, label: seriesName(key), color: seriesColor(i, key), value: fmtDVPNExact(totals[i]),
+          })) : []),
+          { id: 'average', label: t('Average per day'), value: days === undefined ? '—' : fmtDVPNExact(summary.earned / days) },
+        ]}
+        peak={best && {
+          id: 'peak', label: bucket === 'hour' ? t('Best hour') : bucket === 'day' ? t('Best day') : t('Best week'),
+          value: <>{fmtDVPNExact(sum(best.values))} <small>{barLabel(best, bucket)}</small></>,
+        }}
+      />
       <div style={{ width: '100%', height }} role="img" aria-label={t('Earnings over time, in tDVPN')}>
         <ResponsiveContainer>
           <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barCategoryGap="18%">
@@ -131,6 +126,7 @@ export function EarningsChart({ summary, height = 220, note }: Props) {
         {bucket === 'hour' ? t('tDVPN earned per hour') : bucket === 'day' ? t('tDVPN earned per day') : t('tDVPN earned per week')}
         {anyGap && <><i className="er-hatch" aria-hidden />{t('Striped bars include earnings from while the app was closed.')}</>}
         {note && <span className="er-chart-note">{note}</span>}
+        <LegendStyleSelect />
       </p>
     </div>
   );

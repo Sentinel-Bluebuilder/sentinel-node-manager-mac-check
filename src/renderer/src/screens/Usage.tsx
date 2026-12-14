@@ -2,9 +2,8 @@ import { fmtBytes } from '../lib/format';
 import { ReportExport } from '../components/ReportExport';
 import { ReportHistory } from '../components/ReportHistory';
 import type { Route } from '../store/app';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { EARNINGS_RANGES, type DeployedNode, type EarningsBar, type EarningsRange, type NodeLiveStatus } from '../../../shared/types';
-import { changeAgainst } from '../../../shared/earnings-range';
 import { averageDays } from '../lib/on-record';
 import { nodeHealth } from '../../../shared/node-health';
 import {
@@ -24,13 +23,14 @@ import {
   type UserSort,
 } from '../../../shared/usage';
 import { PageHeader } from '../components/PageHeader';
+import { NodeReportLink } from '../components/NodeReportLink';
 import { MIcon } from '../components/MIcon';
 import { CountryFlag } from '../components/CountryFlag';
 import { barLabel } from '../components/EarningsChart';
 import { UsageChart } from '../components/UsageChart';
-import { connectedOf, nowText, unnamedText, usersText } from '../lib/users';
+import { connectedOf, unnamedText, usersText } from '../lib/users';
 import { onNodeRead } from '../lib/node-read';
-import { FRESH, RETURNING, UsersChart } from '../components/UsersChart';
+import { UsersChart } from '../components/UsersChart';
 import { TablePager, usePager } from '../components/TablePager';
 import { useApp } from '../store/app';
 import { countryName } from '../lib/country-name';
@@ -75,7 +75,6 @@ const dateTime = dateFormat({ day: 'numeric', month: 'short', hour: '2-digit', m
 const clock = dateFormat({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const count = numberFormat({ maximumFractionDigits: 0 });
 const perUser = numberFormat({ maximumFractionDigits: 1 });
-const percent = numberFormat({ style: 'percent', maximumFractionDigits: 0 });
 const hourLabel = (hour: number): string => clock.format(new Date(2024, 0, 1, hour % 24));
 const share = fmtShare;
 const ago = (at: number): string => relativeTime(new Date(at).toISOString());
@@ -153,27 +152,14 @@ function Protocol({ id }: { id: string }) {
 }
 
 /** Payment types as one bar. The amounts are always written beside or under it. */
-function Mix({ parts, small = false }: { parts: ReadonlyArray<readonly [PaidBy, number]>; small?: boolean }) {
+function Mix({ parts }: { parts: ReadonlyArray<readonly [PaidBy, number]> }) {
   const total = parts.reduce((s, [, v]) => s + v, 0);
   const text = parts.filter(([, v]) => v > 0).map(([k, v]) => `${t(PAID_BY_LABEL[k])} ${share(v, total)}`).join(', ');
   if (!(total > 0)) return <span aria-hidden>—</span>;
   return (
-    <div className={`us-mix${small ? ' us-mix-small' : ''}`} role="img" aria-label={text} title={text}>
+    <div className="us-mix" role="img" aria-label={text} title={text}>
       {parts.map(([k, v]) => (v > 0 ? <i key={k} style={{ flexGrow: v, flexBasis: 0, background: PAID_BY_COLOR[k] }} /> : null))}
     </div>
-  );
-}
-
-function Trend({ values }: { values: readonly number[] }) {
-  const top = Math.max(0, ...values);
-  if (!(top > 0) || values.length < 2) return <span aria-hidden>—</span>;
-  const W = 72;
-  const H = 20;
-  const points = values.map((v, i) => `${((i / (values.length - 1)) * W).toFixed(1)},${(H - 2 - (v / top) * (H - 4)).toFixed(1)}`).join(' ');
-  return (
-    <svg className="er-trend" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden>
-      <polyline points={points} fill="none" stroke="var(--series-2)" strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
-    </svg>
   );
 }
 
@@ -356,7 +342,7 @@ function PaidCard({ summary, unit, filter, onFilter }: { summary: UsageSummary; 
   );
 }
 
-function UsageChartFacts({ summary, unfilteredLeases }: { summary: UsageSummary; unfilteredLeases: boolean }) {
+function UsageChartFacts({ summary, unfilteredLeases, underChart = false }: { summary: UsageSummary; unfilteredLeases: boolean; underChart?: boolean }) {
   const bytes = served(summary);
   const total = summary.measure === 'data' ? bytes : summary.seconds;
   const unit = unitFor(summary.measure, total);
@@ -364,7 +350,7 @@ function UsageChartFacts({ summary, unfilteredLeases }: { summary: UsageSummary;
   const days = averageDays(summary);
   const barTotal = (b: EarningsBar): number => b.values.reduce((s, v) => s + v, 0);
   const best = summary.bars.reduce<EarningsBar | undefined>((top, b) => (barTotal(b) > (top ? barTotal(top) : 0) ? b : top), undefined);
-  const hasDirectionLegend = summary.split === 'direction' && best !== undefined;
+  const hasDirectionLegend = underChart && summary.split === 'direction' && best !== undefined;
 
   return (
     <div className="us-chart-facts">
@@ -378,7 +364,7 @@ function UsageChartFacts({ summary, unfilteredLeases }: { summary: UsageSummary;
       <dl className="er-chart-summary">
         <div><dt>{t('Average per day')}</dt><dd>{days === undefined ? '—' : withUnit(total / days, unit)}</dd></div>
         <div><dt>{t('Previous period')}</dt><dd>{summary.previous === undefined ? '—' : withUnit(summary.previous, unit)}</dd></div>
-        {best && (
+        {best && !underChart && (
           <div>
             <dt>{summary.bucket === 'hour' ? t('Best hour') : summary.bucket === 'day' ? t('Best day') : t('Best week')}</dt>
             <dd title={withUnit(barTotal(best), unit)}>{barLabel(best, summary.bucket)}</dd>
@@ -430,56 +416,89 @@ function BusiestHours({ hours, measure }: { hours: readonly number[]; measure: U
 // One user is one wallet. Sessions whose user the node did not name are never shown as users: they
 // turn a count into "at least" and are written out beside it.
 
+function UsageTabStats({ tab, summary }: { tab: 'Users' | 'Sessions'; summary: UsageSummary }) {
+  const { people, sessions, seconds } = summary;
+  const bytes = served(summary);
+  const data = unitFor('data', bytes);
+  const time = unitFor('time', seconds);
+  const figures = tab === 'Users' ? [
+    [t('Users'), usersText(people.users, people.unnamed), people.unnamed ? t('Minimum users this period') : t('Unique wallets this period')],
+    [t('New'), count.format(people.fresh), t('Their first session on record started in this range.')],
+    [t('Returning'), count.format(people.returning), t('They were connected before this range as well.')],
+    [t('Sessions per user'), people.users ? perUser.format((sessions - people.unnamed) / people.users) : '—', t('Identified users')],
+  ] : [
+    [t('Sessions'), count.format(sessions), t(RANGE_LABEL[summary.range])],
+    [t('Connected time'), withUnit(seconds, time), t(sessions === 1 ? '{count} session' : '{count} sessions', { count: count.format(sessions) })],
+    [t('Average per session'), sessions ? duration(seconds / sessions) : '—', t('Connected time')],
+    [t('Data served'), withUnit(bytes, data), t('Uploads and downloads')],
+  ];
+  return (
+    <dl className="er-strip us-tab-stats" aria-label={t('Selected period')}>
+      {figures.map(([label, value, hint]) => (
+        <div className="er-kpi" key={label}>
+          <dt className="er-label">{label}</dt>
+          <dd className="er-figure" title={hint}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function UsersCard({ summary, filter, onFilter }: { summary: UsageSummary; filter: UsageFilter; onFilter: (f: UsageFilter) => void }) {
   const { people } = summary;
-  const named = summary.sessions - people.unnamed;
-  const types = PAID_BY.filter((k) => k !== 'unknown' || people.byPayment.unknown > 0);
+  const types = PAID_BY.filter((k) => k !== 'unknown' || people.byPayment.unknown > 0 || summary.byPayment.unknown.sessions > 0);
   const only = filter.paidBy?.length === 1 ? filter.paidBy[0] : undefined;
   const best = people.bars.reduce<EarningsBar | undefined>((top, b) => (b.values[0] + b.values[1] > (top ? top.values[0] + top.values[1] : 0) ? b : top), undefined);
-  // Over all time everybody is new.
-  const split = summary.range !== 'all';
   return (
     <div className="er-grid">
       <section className="card er-card" aria-labelledby="us-users-title">
-        <header className="card-header er-card-h">
+        <header className="card-header er-card-h us-trend-header">
           <h2 className="card-title" id="us-users-title">{t('Users over time')}</h2>
         </header>
         <div className="er-card-b">
-          <dl className="er-chart-summary">
-            {people.users > 0 && <div><dt>{t('Users')}</dt><dd>{usersText(people.users, people.unnamed)}</dd></div>}
-            <div><dt title={t('Their first session on record started in this range.')}><i style={{ background: FRESH }} />{t('New')}</dt><dd>{count.format(people.fresh)}</dd></div>
-            <div><dt title={t('They were connected before this range as well.')}>{split && <i style={{ background: RETURNING }} />}{t('Returning')}</dt><dd>{count.format(people.returning)}</dd></div>
-            <div><dt>{t('Unnamed sessions')}</dt><dd>{count.format(people.unnamed)}</dd></div>
-          </dl>
-          <UsersChart people={people} bucket={summary.bucket} />
+          <UsersChart people={people} bucket={summary.bucket} showLegend />
+          {people.unnamed > 0 && <p className="us-trend-note" title={t('Unnamed sessions')}><MIcon name="info" size={14} />{unnamedText(people.unnamed)}</p>}
         </div>
       </section>
-      <section className="card er-card" aria-labelledby="us-who-title">
-        <header className="card-header er-card-h"><h2 className="card-title" id="us-who-title">{t('Users by payment type')}</h2></header>
-        <div className="er-card-b">
-          <ul className="us-paid us-people">
-            {types.map((k) => (
-              <li key={k}>
-                <button type="button" aria-pressed={only === k} onClick={() => onFilter(clean({ ...filter, paidBy: only === k ? undefined : [k] }))}
-                  title={only === k ? t('Show all payment types') : t('Show only this payment type')}>
-                  <i className="us-dot" style={{ background: PAID_BY_COLOR[k] }} />
-                  <span className="us-paid-name">{t(PAID_BY_LABEL[k])}</span>
-                  <span className="us-paid-main">{people.byPayment[k] === 0 && summary.byPayment[k].sessions > 0 ? '—' : count.format(people.byPayment[k])}</span>
-                  <span className="us-paid-share">{people.byPayment[k] > 0 ? share(people.byPayment[k], people.users) : ''}</span>
-                </button>
-              </li>
-            ))}
+      <section className="card er-card us-payment-users" aria-labelledby="us-who-title">
+        <header className="card-header er-card-h">
+          <h2 className="card-title" id="us-who-title">{t('Users by payment type')}</h2>
+          <dl className="us-payment-total"><dt>{t('Identified users')}</dt><dd>{count.format(people.users)}</dd></dl>
+        </header>
+        <div className="us-payment-body">
+          <div className="us-payment-labels" aria-hidden="true">
+            <span>{t('Payment')}</span><span>{t('Users')}</span><span>%</span>
+          </div>
+          <ul className="us-payment-rows">
+            {types.map(k => {
+              const users = people.byPayment[k];
+              const unreported = users === 0 && summary.byPayment[k].sessions > 0;
+              const hasShare = people.users > 0 && !unreported;
+              return (
+                <li key={k}>
+                  <button type="button" aria-pressed={only === k}
+                    onClick={() => onFilter(clean({ ...filter, paidBy: only === k ? undefined : [k] }))}
+                    title={only === k ? t('Show all payment types') : t('Show only this payment type')}>
+                    <span>{t(PAID_BY_LABEL[k])}</span>
+                    <span className="us-method-count">{unreported ? '—' : count.format(users)}</span>
+                    <span className="us-method-share">{hasShare ? share(users, people.users) : ''}</span>
+                    <span className="us-method-track" aria-hidden="true">
+                      {hasShare && users > 0 && <i style={{ width: `${users / people.users * 100}%`, background: PAID_BY_COLOR[k] }} />}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
-          <p className="us-note">{people.unnamed > 0
-            ? <>{unnamedText(people.unnamed)} {t('Nodes on an older image do not report it for subscriptions.')}</>
-            : t('One wallet counts as one user. Someone who pays in two ways counts in both lines.')}</p>
-          <dl className="er-facts">
-            <div><dt>{t('Sessions per user')}</dt><dd>{people.users > 0 ? perUser.format(named / people.users) : '—'}</dd></div>
-            <div><dt>{summary.bucket === 'hour' ? t('Most users in an hour') : summary.bucket === 'day' ? t('Most users in a day') : t('Most users in a week')}</dt>
-              <dd title={best ? barLabel(best, summary.bucket) : undefined}>{best ? count.format(best.values[0] + best.values[1]) : '—'}</dd></div>
-            {people.previous !== undefined && <div><dt>{t('Users in the period before')}</dt><dd title={people.previousUnnamed ? unnamedText(people.previousUnnamed) : undefined}>{usersText(people.previous, people.previousUnnamed ?? 0)}</dd></div>}
-          </dl>
+          <p className="us-note">{t('One wallet counts as one user. Someone who pays in two ways counts in both lines.')}
+            {people.unnamed > 0 && <> {unnamedText(people.unnamed)} {t('Nodes on an older image do not report it for subscriptions.')}</>}
+          </p>
         </div>
+        <dl className="us-payment-stats">
+          <div><dt>{summary.bucket === 'hour' ? t('Most users in an hour') : summary.bucket === 'day' ? t('Most users in a day') : t('Most users in a week')}</dt>
+            <dd title={best ? barLabel(best, summary.bucket) : undefined}>{best ? count.format(best.values[0] + best.values[1]) : '—'}</dd></div>
+          {people.previous !== undefined && <div><dt>{t('Users in the period before')}</dt><dd title={people.previousUnnamed ? unnamedText(people.previousUnnamed) : undefined}>{usersText(people.previous, people.previousUnnamed ?? 0)}</dd></div>}
+        </dl>
       </section>
     </div>
   );
@@ -487,6 +506,7 @@ function UsersCard({ summary, filter, onFilter }: { summary: UsageSummary; filte
 
 function UsersTable({ query, end, version, people, onExport }: { onExport:(selection:UsageTableSelection)=>void; query: UsageQuery; end: number; version: number; people: UsagePeople }) {
   const { measure } = query;
+  const connected = connectedOf(people);
   const [chosen, setChosen] = useState<{ key: UserSort; up: boolean } | null>(null);
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState<string | null>(null);
@@ -533,20 +553,26 @@ function UsersTable({ query, end, version, people, onExport }: { onExport:(selec
     </th>
   );
   return (
-    <section className="card er-card" aria-labelledby="us-userlist-title">
-      <header className="card-header er-card-h us-users-h">
-        <div><h2 className="card-title" id="us-userlist-title">{t('Users')} <span className="er-count">{usersText(people.users, people.unnamed)}</span></h2><small>{t('Traffic and duration cover the full sessions that overlapped this period.')}</small></div>
-        <div className="us-live-reading">
-          <span>{nowText(connectedOf(people))}</span>
-          <dl><div><dt>{t('Reporting nodes')}</dt><dd>{count.format(people.nowNodes)}</dd></div></dl>
+    <section className="card er-card us-user-list" aria-labelledby="us-userlist-title">
+      <header className="us-users-h">
+        <div className="us-users-intro">
+          <h2 id="us-userlist-title">{t('Users')} <span>{usersText(people.users, people.unnamed)}</span></h2>
+          <p>{t('Traffic and duration cover the full sessions that overlapped this period.')}</p>
         </div>
+        <dl className="us-live-reading">
+          <div><dt>{t('Connected now')}</dt><dd className={connected ? undefined : 'us-reading-unknown'} title={connected ? undefined : t('Not known who is connected now')}>{connected ? usersText(connected.users, connected.unnamed) : t('Unknown')}</dd></div>
+          <div><dt>{t('Open sessions')}</dt><dd>{connected ? count.format(connected.sessions) : '—'}</dd></div>
+          <div><dt>{t('Reporting nodes')}</dt><dd>{count.format(people.nowNodes)}</dd></div>
+        </dl>
+      </header>
+      <div className="us-user-actions">
         <div className="act-search er-search">
           <span className="act-search-ic" aria-hidden><MIcon name="search" size={16} /></span>
           <input className="field-input" value={search} onChange={(e) => find(e.target.value)} placeholder={t('Search wallet address')} aria-label={t('Search users')} />
           {search && <button type="button" className="act-clear" onClick={() => find('')} title={t('Clear search')} aria-label={t('Clear search')}><MIcon name="close" size={14} /></button>}
         </div>
         <button className="btn btn-ghost btn-sm" disabled={!list?.total || failed || completed !== request} onClick={() => onExport({ search: page.search, sort: page.sort, up: page.up })}><MIcon name="download" size={14}/>{t('Export this table')}</button>
-      </header>
+      </div>
       {people.unnamed > 0 && list && list.unnamed.sessions > 0 && (
         <p className="er-attention"><MIcon name="info" size={15} /><span>{unnamedText(list.unnamed.sessions)} {t('They are not in this list: {data} in {time}.', { data: withUnit(usageBytes(list.unnamed), unitFor('data', usageBytes(list.unnamed))), time: duration(list.unnamed.seconds) }).replace(/\.\.$/, '.')}</span></p>
       )}
@@ -612,7 +638,7 @@ interface Row extends UsageNodeRow {
   bytes: number;
 }
 
-type SortKey = 'moniker' | 'users' | 'bytes' | 'seconds' | 'sessions' | 'lastUsedAt';
+type SortKey = 'moniker' | 'users' | 'bytes' | 'tx' | 'rx' | 'seconds' | 'sessions' | 'lastUsedAt';
 type NodeFilter = 'all' | 'local' | 'cloud' | 'removed';
 
 const NO_MIX = Object.fromEntries(PAID_BY.map((k) => [k, { bytes: 0, seconds: 0 }])) as UsageNodeRow['byPayment'];
@@ -804,13 +830,11 @@ function NodeUsagePreview({ row, onOpen }: { row: Row; onOpen: () => void }) {
   return (
     <div className="us-node-preview">
       <dl className="us-preview-metrics">
-        <div><dt>{t('Downloaded by users')}</dt><dd>{withUnit(row.tx, unit)}</dd></div>
-        <div><dt>{t('Uploaded by users')}</dt><dd>{withUnit(row.rx, unit)}</dd></div>
+        <div><dt>{t('Reserved by providers')}</dt><dd>{duration(row.leasedSeconds)}</dd></div>
+        <div><dt>{t('Last read')}</dt><dd title={row.readAt ? dateTime.format(row.readAt) : undefined}>{row.readAt ? ago(row.readAt) : '—'}</dd></div>
         {row.mixed > 0 && <div><dt>{t('Direction not recorded')}</dt><dd>{withUnit(row.mixed, unit)}</dd></div>}
-        <div><dt>{t('Sessions')}</dt><dd>{count.format(row.sessions)}</dd></div>
-        <div><dt>{t('Last used')}</dt><dd title={row.lastUsedAt ? dateTime.format(row.lastUsedAt) : undefined}>{row.lastUsedAt ? ago(row.lastUsedAt) : '—'}</dd></div>
       </dl>
-      <button type="button" className="btn btn-secondary btn-sm us-preview-report" onClick={onOpen}>
+      <button type="button" className="btn btn-sm us-preview-report" onClick={onOpen}>
         {t('View full usage report')}<MIcon name="arrow_forward" size={15} />
       </button>
     </div>
@@ -859,9 +883,10 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
   const main = (r: Row): number => (measure === 'data' ? r.bytes : r.seconds);
   const top = rows.reduce((m, r) => Math.max(m, main(r)), 0);
   const total = measure === 'data' ? served(summary) : summary.seconds;
-  const head = (key: SortKey, label: string, className: string, unit?: string) => (
+  const head = (key: SortKey, label: string, className: string, unit?: string, fullLabel?: string) => (
     <th scope="col" className={className} aria-sort={by.key === key ? (by.down ? 'descending' : 'ascending') : 'none'}>
-      <button type="button" className="er-sort" onClick={() => setSort({ key, down: by.key === key ? !by.down : key !== 'moniker' })}>
+      <button type="button" className="er-sort" title={fullLabel} aria-label={fullLabel}
+        onClick={() => setSort({ key, down: by.key === key ? !by.down : key !== 'moniker' })}>
         <span>{label}{unit && <> <span className="er-unit">({unit})</span></>}</span>
         {by.key === key && <MIcon name={by.down ? 'arrow_downward' : 'arrow_upward'} size={12} />}
       </button>
@@ -879,7 +904,8 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
   return (
     <section className="card er-card" aria-labelledby="us-nodes-title">
       <header className="card-header er-card-h">
-        <h2 className="card-title" id="us-nodes-title">{t('Usage by node')}</h2>
+        <div><h2 className="card-title" id="us-nodes-title">{t('Usage by node')}</h2>
+          <p className="node-report-hint">{t('Select a node to open its report.')}</p></div>
         <div className="er-tools">
           <ReportExport disabled={!shown.length} name={'usage-nodes-'+query.range} table={()=>({
             columns:'node_id node host country users unnamed_sessions data_bytes downloaded_bytes uploaded_bytes unknown_direction_bytes connected_seconds sessions leased_seconds last_used_at'.split(' '),
@@ -907,6 +933,7 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
       {shown.length === 0 ? (
         <p className="er-none er-none-pad">{rows.length === 0 && !isFiltered(query.filter) ? t('No nodes yet.') : t('No nodes match.')}</p>
       ) : (
+        <div className="us-node-scroll">
         <table className="tbl tbl-tall er-table us-nodes">
           <thead>
             <tr>
@@ -914,10 +941,10 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
               <th scope="col" className="er-l">{t('Status')}</th>
               {head('users', t('Users'), 'er-r')}
               {head('bytes', t('Data'), 'er-r', data.name)}
-              {head('seconds', t('Connected time'), 'er-r', time.name)}
-              <th scope="col" className="er-l">{t('How it is paid')}</th>
-              <th scope="col" className="er-l us-c-trend">{t('Trend')}</th>
-              {head('sessions', t('Sessions'), 'er-r us-c-count')}
+              {head('seconds', t('Time'), 'er-r', time.size === 3600 ? 'h' : 'min', `${t('Connected time')} (${time.name})`)}
+              {head('tx', 'DL', 'er-r', data.name, `${t('Downloaded')} (${data.name})`)}
+              {head('rx', 'UL', 'er-r', data.name, `${t('Uploaded')} (${data.name})`)}
+              {head('sessions', t('Sessions'), 'er-r')}
               {head('lastUsedAt', t('Last used'), 'er-r us-c-last')}
             </tr>
           </thead>
@@ -931,15 +958,11 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
             };
             return (
               <tbody key={r.nodeId}>
-                <tr onClick={toggle} className="er-open">
+                <tr onClick={openReport} className="er-open">
                   <td className="er-l er-node">
                     <div className="us-node"><button type="button" className="er-link" aria-expanded={isOpen} aria-label={t('Details')+' · '+r.moniker} onClick={e=>{e.stopPropagation();toggle()}}><MIcon name={isOpen ? 'expand_more' : 'chevron_right'} size={18} /></button>
                       <div>
-                        <button type="button" className="tbl-line er-name er-name-open" title={r.moniker}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openReport();
-                          }}>{r.moniker}</button>
+                        <NodeReportLink name={r.moniker} label={`${t('View full usage report')} · ${r.moniker}`} onOpen={openReport} />
                         <span className="tbl-sub er-where" title={where}>{r.country && <CountryFlag code={r.country} />}<span>{where || '—'}</span></span>
                       </div>
                     </div>
@@ -951,9 +974,9 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
                   <td className="er-r er-strong" title={r.unnamed > 0 ? unnamedText(r.unnamed) : undefined}>{usersText(r.users, r.unnamed)}</td>
                   {amount(r, 'data')}
                   {amount(r, 'time')}
-                  <td className="er-l"><Mix small parts={PAID_BY.map((k) => [k, measure === 'data' ? r.byPayment[k].bytes : r.byPayment[k].seconds] as const)} /></td>
-                  <td className="er-l us-c-trend"><Trend values={r.trend} /></td>
-                  <td className="er-r us-c-count">{count.format(r.sessions)}</td>
+                  <td className="er-r" title={withUnit(r.tx, data)}>{inUnit(r.tx, data)}</td>
+                  <td className="er-r" title={withUnit(r.rx, data)}>{inUnit(r.rx, data)}</td>
+                  <td className="er-r">{count.format(r.sessions)}</td>
                   <td className="er-r us-c-last" title={r.lastUsedAt ? dateTime.format(r.lastUsedAt) : undefined}>{r.lastUsedAt ? ago(r.lastUsedAt) : '—'}</td>
                 </tr>
                 {isOpen && <tr className="us-detail-row"><td colSpan={9}><NodeUsagePreview row={r} onOpen={openReport} /></td></tr>}
@@ -961,6 +984,7 @@ function NodesCard({ initial, rows, summary, query, onReport }: { initial?: Usag
             );
           })}
         </table>
+        </div>
       )}
       {shown.length > 0 && <TablePager pager={pager} allowJump />}
     </section>
@@ -978,7 +1002,6 @@ export function Usage({ report, onReportChange }: {
   report?: UsageRoute;
   onReportChange?: (next: UsageRoute) => void;
 } = {}) {
-  const chartDetailsId = useId();
   const nodeId = report?.nodeId;
   function updateReport(patch: Partial<UsageRoute>) {
     if (!report) return;
@@ -1004,7 +1027,6 @@ export function Usage({ report, onReportChange }: {
   const [known, setKnown] = useState<UsageNodeRow[]>([]);
   const { summary, rows: ledger, state, shown, loads, reload, error } = useUsageData(view);
   const { range, measure, split, filter } = view;
-  const filtered = isFiltered(filter);
   const shownQuery = shown ?? view;
   const shownFiltered = isFiltered(shownQuery.filter);
 
@@ -1072,15 +1094,9 @@ export function Usage({ report, onReportChange }: {
   const header = (
     <PageHeader toolbarOnly={!!onReportChange} title={onReportChange ? t('Usage') : nodeId?(places.get(nodeId)?.moniker??report?.moniker??nodeId):t('Usage')} breadcrumb={nodeId?<><button className="er-link" onClick={()=>navigate({name:'usage',tab:'Nodes'})}>{t('Usage')}</button>{ledger.some(r=>r.nodeId===nodeId&&r.removedAt) && ' · '+t('Removed')}</>:undefined} right={<>
       {!onReportChange&&nodeId&&nodes.some(n=>n.id===nodeId)&&<button className="btn btn-secondary" onClick={()=>navigate({name:'node-details',id:nodeId})}>{t('Open node')}</button>}
-      <label className="us-picker">
-        <MIcon name="calendar_today" size={15} />
-        <select aria-label={t('Time range')} value={tab === 'History' && historyView.dates ? '' : range}
-          onChange={event => setView({ range: event.target.value as EarningsRange })}>
-          {tab === 'History' && historyView.dates && <option disabled value="">{t('Custom dates')}</option>}
-          {EARNINGS_RANGES.map(r => <option key={r} value={r}>{t(RANGE_LABEL[r])}</option>)}
-        </select>
-        <MIcon name="expand_more" size={16} />
-      </label>
+      <Segmented label={t('Time range')} value={tab === 'History' && historyView.dates ? undefined : range}
+        onChange={r => setView({ range: r })}
+        options={EARNINGS_RANGES.map(r => [r, t(RANGE_LABEL[r])] as const)} />
       <button type="button" className="btn btn-secondary" onClick={refresh} title={t('Read the nodes again')}><MIcon name="refresh" size={15} />{t('Refresh')}</button>
       <ExportMenu onExport={(what) => void exportCsv(what)} disabled={shown !== view} />
     </>} />
@@ -1088,7 +1104,7 @@ export function Usage({ report, onReportChange }: {
 
   if (!summary) {
     return (
-      <div className="er-page">
+      <div className="er-page us-page">
         {header}
         {state === 'error' ? (
           <div className="card"><div className="empty-state">
@@ -1104,7 +1120,7 @@ export function Usage({ report, onReportChange }: {
 
   if (tab==='Overview' && !nodeId && nodes.length === 0 && rows.length === 0 && !shownFiltered && !summary.firstAt) {
     return (
-      <div className="er-page">
+      <div className="er-page us-page">
         {header}
         <div className="card"><div className="empty-state">
           <span className="er-empty-icon"><MIcon name="data_usage" size={24} /></span>
@@ -1120,19 +1136,15 @@ export function Usage({ report, onReportChange }: {
   const data = unitFor('data', bytes);
   const time = unitFor('time', summary.seconds);
   const lease = unitFor('time', summary.leasedSeconds);
-  // The answer can be for the view before this one while the next loads: compare with its own measure.
   const now = summary.measure === 'data' ? bytes : summary.seconds;
-  const change = changeAgainst(now, summary.previous);
-  const compared = change === undefined
-    ? summary.previous === 0 && now > 0 ? t('No usage in the previous period') : summary.firstAt ? t('Tracked since {date}', { date: day.format(summary.firstAt) }) : t('Awaiting usage data')
-    : Math.abs(change) < 0.005 ? t('No change from the previous period')
-      : change > 0 ? t('Up {change} from the previous period', { change: percent.format(change) })
-        : t('Down {change} from the previous period', { change: percent.format(-change) });
   const unfilteredLeases = Boolean(shown?.filter.paidBy || shown?.filter.protocol);
-  const changed = range !== DEFAULT_VIEW.range || measure !== DEFAULT_VIEW.measure || split !== DEFAULT_VIEW.split || filtered;
+  const visibleFilter = nodeId ? { ...filter, nodeId: undefined } : filter;
+  const hasChips = isFiltered(visibleFilter);
+  const changed = range !== DEFAULT_VIEW.range || measure !== DEFAULT_VIEW.measure || split !== DEFAULT_VIEW.split || hasChips;
+  const resetView = changed && <button type="button" className="er-link" onClick={() => setView(DEFAULT_VIEW)}>{t('Reset view')}</button>;
 
   return (
-    <div className={tab === 'Overview' && !nodeId ? 'er-page report-overview-page us-overview' : 'er-page'}>
+    <div className={tab === 'Overview' && !nodeId ? 'er-page us-page report-overview-page us-overview' : 'er-page us-page'}>
       {header}
 
       {state === 'error' && (
@@ -1146,14 +1158,17 @@ export function Usage({ report, onReportChange }: {
       <div className="us-report-toolbar">
         <nav className="workspace-nav report-nav" aria-label={t('Usage')}>{(['Overview',...(!nodeId?['Nodes' as const]:[]),'Users','Sessions','History'] as const).map(name=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>setTab(name)}>{name==='History'?t('History'):t(name)}</button>)}</nav>
         <div className="us-view">
+          {!hasChips && resetView}
           {(tab==='Overview'||tab==='Nodes'||tab==='Users')&&<Segmented label={t('Show')} value={measure} onChange={(m) => setView({ measure: m })} options={[['data', t('Data')], ['time', t('Connected time')]]} />}
           <button type="button" className="btn btn-secondary btn-sm" aria-expanded={filtering} aria-controls="us-filters" onClick={() => setFiltering(!filtering)}>
             <MIcon name="filter_list" size={15} />{t('Filter')}
           </button>
-          <FilterChips filter={nodeId?{...filter,nodeId:undefined}:filter} nodeName={nodeName} onChange={(f) => setView({ filter: f })} />
-          {changed && <button type="button" className="er-link us-view-end" onClick={() => setView(DEFAULT_VIEW)}>{t('Reset view')}</button>}
         </div>
       </div>
+      {hasChips && <div className="us-active-filters">
+        <FilterChips filter={visibleFilter} nodeName={nodeName} onChange={(f) => setView({ filter: f })} />
+        {resetView}
+      </div>}
       {filtering && <FilterPanel filter={filter} locked={!!nodeId} places={nodeId?[]:[...places.values()]} onChange={(f) => setView({ filter: f })} />}
 
       {tab==='Overview'&&<>
@@ -1170,34 +1185,13 @@ export function Usage({ report, onReportChange }: {
       <div className={nodeId ? 'er-grid' : 'er-grid report-overview-grid'}>
         <section className="card er-card" aria-labelledby="us-chart-title">
           <header className="card-header er-card-h">
-            <div className="us-chart-intro">
-            <div className="us-chart-heading">
-              <h2 className="card-title" id="us-chart-title">{t(summary.measure==='data'?'Data served over time':'Connected time over time')}</h2>
-              {!nodeId && (
-                <button type="button" className="us-chart-info" {...{ popovertarget: chartDetailsId }} aria-label={t('Details')} title={t('Details')}>
-                  <MIcon name="info" size={16} />
-                </button>
-              )}
-            </div>
-              <p className="us-chart-context">{compared}</p>
-            </div>
-            <label className="us-picker">
-              <MIcon name="layers" size={15} />
-              <select aria-label={t('Split the chart by')} value={split}
-                onChange={event => setView({ split: event.target.value as UsageSplit })}>
-                {SPLITS.filter(([s]) => s !== 'direction' || measure === 'data').map(([s, label]) =>
-                  <option key={s} value={s}>{t(label)}</option>)}
-              </select>
-              <MIcon name="expand_more" size={16} />
-            </label>
+            <h2 className="card-title us-chart-intro" id="us-chart-title">{t(summary.measure === 'data' ? 'Data served over time' : 'Connected time over time')}</h2>
+            <Segmented label={t('Split the chart by')} value={split} onChange={s => setView({ split: s })}
+              options={SPLITS.filter(([s]) => s !== 'direction' || measure === 'data').map(([s, label]) => [s, t(label)] as const)} />
           </header>
           <div className="er-card-b">
             <UsageChart summary={summary} nodeName={nodeName} note={summary.updatedAt ? t('Updated {when}', { when: ago(summary.updatedAt) }) : undefined} />
-            {nodeId ? <UsageChartFacts summary={summary} unfilteredLeases={unfilteredLeases} /> : (
-              <div id={chartDetailsId} {...{ popover: 'auto' }} className="us-chart-popover">
-                <UsageChartFacts summary={summary} unfilteredLeases={unfilteredLeases} />
-              </div>
-            )}
+            {nodeId && <UsageChartFacts summary={summary} unfilteredLeases={unfilteredLeases} underChart />}
           </div>
           <BusiestHours hours={summary.hours} measure={summary.measure} />
         </section>
@@ -1228,8 +1222,11 @@ export function Usage({ report, onReportChange }: {
                           return (
                             <tr key={r.nodeId} onClick={open}>
                               <th scope="row">
-                                <button type="button" className="tbl-line" title={r.moniker}
-                                  onClick={e => { e.stopPropagation(); open(); }}>{r.moniker}</button>
+                                <button type="button" title={[r.moniker, r.country && countryName(r.country)].filter(Boolean).join(' · ')}
+                                  onClick={e => { e.stopPropagation(); open(); }}>
+                                  {r.country && <CountryFlag code={r.country} />}
+                                  <span className="tbl-line">{r.moniker}</span>
+                                </button>
                               </th>
                               <td title={fmtBytes(r.bytes, 2)}>{inUnit(r.bytes, data)}</td>
                               <td title={duration(r.seconds)}>{inUnit(r.seconds, time)}</td>
@@ -1250,20 +1247,37 @@ export function Usage({ report, onReportChange }: {
       {tab==='Nodes'&&!nodeId&&<NodesCard initial={report?.list} rows={rows} summary={summary} query={shownQuery} onReport={r=>navigate({name:'usage',nodeId:r.nodeId,moniker:r.moniker,view:shownQuery})}/>}
 
       {tab==='Overview'&&nodeId&&rows.find(r=>r.nodeId===nodeId)&&<section className="card er-card"><NodeDetail insideNode={!!onReportChange} row={rows.find(r=>r.nodeId===nodeId)!} query={shownQuery} end={summary.end} version={loads}/></section>}
-      {tab==='Users'&&<>      <UsersCard summary={summary} filter={filter} onFilter={(f) => setView({ filter: f })} />
+      {(tab === 'Users' || tab === 'Sessions') && <UsageTabStats tab={tab} summary={summary} />}
+      {tab==='Users'&&<>
+      <UsersCard summary={summary} filter={filter} onFilter={(f) => setView({ filter: f })} />
       <UsersTable onExport={selection=>void exportCsv('users',selection)} query={shownQuery} end={summary.end} version={loads} people={summary.people} />
       </>}
       {tab==='Sessions'&&<section className="card er-card"><Sessions onExport={selection=>void exportCsv('sessions',selection)} key={JSON.stringify(shownQuery)} query={shownQuery} end={summary.end} nodeId={nodeId} version={loads}/></section>}
-      {tab === 'History' && (
+      {tab === 'History' && <>
         <ReportHistory view={historyView} onChange={updateHistory} report="usage" nodeId={nodeId} filter={view.filter} range={range} refresh={loads}
           context={
-            <dl className="er-chart-summary us-history-coverage" aria-label={t('Record coverage')}>
-              <div><dt>{t('On record since')}</dt><dd>{summary.firstAt ? day.format(summary.firstAt) : '—'}</dd></div>
-              <div><dt>{t('Incomplete history')}</dt><dd>{count.format(summary.incompleteNodes)}</dd></div>
-            </dl>
+            <div className="us-history-coverage" role="group" aria-label={t('Record coverage')}>
+              <div className="us-history-start">
+                <MIcon name="history" size={16} />
+                {summary.firstAt !== undefined ? (
+                  <dl><dt>{t('On record since')}</dt><dd><time dateTime={new Date(summary.firstAt).toISOString()}>{day.format(summary.firstAt)}</time></dd></dl>
+                ) : <span>{t('No usage yet')}</span>}
+              </div>
+              {summary.incompleteNodes > 0 && (
+                <p className="us-history-warning"><MIcon name="info" size={15} /><span>{summary.incompleteNodes === 1
+                  ? t('1 node reported partial session history. Usage totals may be low.')
+                  : t('{count} nodes reported partial session history. Usage totals may be low.', { count: count.format(summary.incompleteNodes) })}</span></p>
+              )}
+            </div>
           }
         />
-      )}
+        {!nodeId && (
+          <details className="card us-history-details">
+            <summary>{t('Details')} · {t(RANGE_LABEL[summary.range])}</summary>
+            <UsageChartFacts summary={summary} unfilteredLeases={unfilteredLeases} />
+          </details>
+        )}
+      </>}
 
     </div>
   );

@@ -8,7 +8,7 @@ import { ownNodes } from './wallet-scope';
 import { savePayer } from './payments';
 import { everyMs } from './scheduler';
 import { askPlanNodes } from './provider-api';
-import { afterFee, fundedUntil, leaseRate, type LeaseRow, type LeaseState, type PlanRow, type ProviderRow, type SubscriptionsView } from '../../shared/payments';
+import { afterFee, filterProviders, fundedUntil, leaseRate, subscriptionsForNode, type LeaseRow, type LeaseState, type PlanRow, type ProviderRow, type SubscriptionsView } from '../../shared/payments';
 import type { DeployedNode } from '../../shared/types';
 
 /**
@@ -344,13 +344,17 @@ export async function readSubscriptions(force = false, patient = true): Promise<
 }
 
 /** One row per lease, with the plans that have its node. */
-export async function leasesCsv(nodeId?: string): Promise<string> {
+export async function leasesCsv(nodeId?: string, search?: string): Promise<string> {
   const view = await readSubscriptions();
+  return subscriptionRowsCsv(view, nodeId, search);
+}
+
+export function subscriptionRowsCsv(view: SubscriptionsView, nodeId?: string, search = ''): string {
   const lines = [['provider', 'node', 'lease', 'state', 'per_hour_tdvpn', 'earned_tdvpn', 'expected_per_day_tdvpn', 'expected_30_days_tdvpn',
     'funded_tdvpn', 'funded_until', 'plans', 'node_id', 'fee_basis', 'fee_bps', 'lease_observed_at_utc', 'rate_source', 'rate_observed_at_utc'].join(',')];
-  for (const p of view.providers) {
+  const scoped = nodeId ? subscriptionsForNode(view, nodeId) : view;
+  for (const p of filterProviders(scoped.providers, search)) {
     for (const l of p.leases) {
-      if (nodeId && nodeId !== l.nodeId) continue;
       const plans = p.plans.filter((x) => x.nodeIds.includes(l.nodeId)).map((x) => x.address).join(' ');
       lines.push([p.address, cell(l.moniker), l.address, l.state, l.perHour.toFixed(6), l.earned.toFixed(6),
         l.perDay.toFixed(6), l.next30Days.toFixed(6), l.funded.toFixed(6), l.fundedUntil ? new Date(l.fundedUntil).toISOString() : '',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EarningsRange, EarningsSummary } from '../../../../shared/types';
 import type { PaymentType } from '../../../../shared/payments';
 import { MIcon } from '../../components/MIcon';
@@ -21,14 +21,13 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
   );
 }
 
-export function Figure({ label, value, caption, hint, unit = 'tDVPN' }: { label: string; value: string; caption?: ReactNode; hint?: string; unit?: string | null }) {
+export function Figure({ label, value, hint, unit = 'tDVPN' }: { label: string; value: string; hint?: string; unit?: string | null }) {
   return (
     <div className="er-kpi">
       <div className="er-label">
         {label}{unit && <> <span className="er-unit">({unit})</span></>}
       </div>
       <div className="er-figure" title={hint}>{value}</div>
-      {caption != null && <div className="er-caption">{caption}</div>}
     </div>
   );
 }

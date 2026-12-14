@@ -329,14 +329,6 @@ function SnapshotCard({
             ratio={snapshot.r > 0 ? snapshot.rr / snapshot.r : 0}
           />
         </div>
-        {!probed && (
-          <div className="sy-notice sy-tone-yellow">
-            <MIcon name="warning" size={16} />
-            <div className="sy-caption">
-              {t('Docker is not running, so these show the whole computer. Start Docker and refresh for the real limit, which is usually lower.')}
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

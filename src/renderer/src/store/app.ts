@@ -42,8 +42,8 @@ export type Route =
   | { name: 'deploy-ssh' }
   | { name: 'deploy-ssh-batch' }
   | { name: 'progress'; jobId: string; moniker: string; origin?: 'local' | 'ssh' }
-  | ReportReturn<'all'|'local'|'cloud'|'removed', 'moniker'|'users'|'bytes'|'seconds'|'sessions'|'lastUsedAt'> & { name: 'usage'; nodeId?:string; moniker?:string; tab?:'Overview'|'Nodes'|'Users'|'Sessions'|'History'; view?:import('../../../shared/usage').UsageQuery }
-  | ReportReturn<'all'|'local'|'cloud'|'removed'|'unknown'|'idle', 'moniker'|'earned'|'p2p'|'subscription'|'bytes'|'perGb'|'waiting'|'ready'> & { name: 'earnings'; nodeId?:string; moniker?:string; tab?:'all'|'nodes'|'p2p'|'subscriptions'|'withdrawals'|'history'|'details'; range?:import('../../../shared/types').EarningsRange }
+  | ReportReturn<'all'|'local'|'cloud'|'removed', 'moniker'|'users'|'bytes'|'tx'|'rx'|'seconds'|'sessions'|'lastUsedAt'> & { name: 'usage'; nodeId?:string; moniker?:string; tab?:'Overview'|'Nodes'|'Users'|'Sessions'|'History'; view?:import('../../../shared/usage').UsageQuery }
+  | ReportReturn<'all'|'local'|'cloud'|'removed'|'unknown'|'idle', 'moniker'|'earned'|'p2p'|'subscription'|'bytes'|'perGb'|'waiting'|'ready'> & { name: 'earnings'; nodeId?:string; moniker?:string; tab?:'all'|'nodes'|'p2p'|'subscriptions'|'withdrawals'|'history'|'fees'|'details'; range?:import('../../../shared/types').EarningsRange }
   | { name: 'wallet' }
   | { name: 'settings'; section?: 'network' | 'runtime' | 'app' | 'servers' }
   | { name: 'manage-docker' }

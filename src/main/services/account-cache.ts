@@ -85,7 +85,7 @@ export function readAccount(address: string, opts: { maxAgeMs?: number } = {}): 
   if (maxAge > 0) {
     const now = Date.now();
     const have = kept.get(address);
-    if (have && now - have.readAt <= maxAge) {
+    if (have && Math.abs(now - have.readAt) <= maxAge) { // "from the future" = the clock was set back: read again
       countCacheHit();
       return Promise.resolve(have);
     }

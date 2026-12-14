@@ -39,9 +39,10 @@ import { resolveCountry, resolveOwnCountry, resolveOwnPublicIp } from './geoip';
 import { log } from './logger';
 import { nodePageLoads } from './host-liveness';
 import { checkOwnPort, networkStatus } from './network-check';
+import { checkFromOutside } from './outside-check';
 import { relayForDeploy, relayHere } from './relay';
 import { hnsdNotRunningMessage, waitForHnsd } from './hnsd';
-import { networkBlocked } from '../../shared/network';
+import { networkBlocked, networkOpen } from '../../shared/network';
 import { assertPrices } from '../../shared/price';
 import { DEPLOY_PHASE_ORDER, IPC, type DeploymentVerification, type DeployPhase, type DeployProgress, type DeployRequest, type DeployedNode, type SSHCredentials } from '../../shared/types';
 
@@ -290,9 +291,9 @@ async function startDeployHeld(
   // IP is only a last resort (no lookup answered) and is logged as unreachable from outside.
   let host = explicitHost || (req.target === 'remote' ? req.ssh!.host : '');
   if (!host) {
-    // A blocked network with a working relay: the node publishes the relay's address by itself.
+    // A working relay is used by itself, unless users are known to get in without it.
     const relay = await relayHere();
-    if (relay?.working && (await usersBlocked())) host = relay.publicIp;
+    if (relay?.working && !(await usersGetIn())) host = relay.publicIp;
   }
   if (!host) {
     const lan = defaultLocalHost();
@@ -568,15 +569,16 @@ async function runDeploy(
     }
     let carried: string | undefined;
     if (req.target === 'local') {
-      carried = await relayForDeploy(node.remoteUrl ?? '', { first: allPorts[0], last: allPorts[allPorts.length - 1] });
+      carried = await relayForDeploy(node.remoteUrl ?? '', { first: allPorts[0], last: allPorts[allPorts.length - 1] }, req.skipPortCheck);
       if (carried) push('preflight', 10, 'Relay ready', `[${ts()}] ${carried}`);
     }
     // The same gate as for a server below: no bond for a node nobody can reach.
     if (req.target === 'local' && !carried) {
       push('preflight', 10, 'Checking how users connect', `[${ts()}] ${host}`);
-      const blocked = await usersBlocked(host);
+      const blocked = await usersBlocked(host, allPorts[0]);
       if (blocked && !req.skipPortCheck) {
-        throw new Error((await relayHere())
+        const relay = await relayHere();
+        throw new Error(relay && !relay.working
           ? 'Your relay is not connected, so users cannot reach this node. Repair it on the Network page, then deploy again. Nothing was paid.'
           : 'Users cannot reach a node on this connection. Set up a relay on the Network page, or deploy on a server. Nothing was paid.');
       }
@@ -765,7 +767,6 @@ async function runDeploy(
 
     // ── 8. verify: daemon running, node listed with a fresh listedAt ──
     push('verifying', 86, 'Waiting for the node to list itself', `[${ts()}] polling ${pda}`);
-    const openedAtSec = Math.floor(Date.now() / 1000) - 120;
     const mgr = await import('./node-manager');
     const deadline = Date.now() + VERIFY_TIMEOUT_MS;
     let listed: ChainNode | undefined;
@@ -776,7 +777,8 @@ async function runDeploy(
         throw new Error(`The node daemon exited during start-up. Last logs:\n${tail.slice(-1500) || '(no output)'}`);
       }
       // Looked at over plain RPC; dvpnctl (a container run each time) only confirms what that shows.
-      const isListed = (c: ChainNode): boolean => c.status === 1 && c.listedAt >= openedAtSec;
+      // The account is minutes old, so any listing is this daemon's. Comparing with this computer's clock failed a paid deploy when it ran ahead.
+      const isListed = (c: ChainNode): boolean => c.status === 1 && c.listedAt > 0;
       const chain = (await mgr.mayBeThere(pda, isListed))
         ? await showNode(rt, pda).catch((err: unknown) => {
             log.debug('verify showNode failed', { err: (err as Error).message });
@@ -830,11 +832,21 @@ async function runDeploy(
   }
 }
 
-/** Whether this connection lets nobody in. With `host`: only when the node publishes this connection's own address. */
-async function usersBlocked(host?: string): Promise<boolean> {
+/** False as well when it is not known: a relay that works is then the better address. */
+const usersGetIn = (): Promise<boolean> =>
+  networkStatus().then(networkOpen, (err: unknown) => {
+    log.warn('network not read before the deploy', { err: (err as Error).message });
+    return false;
+  });
+
+/** Whether this connection lets nobody in. Another address than its own is not judged here. */
+async function usersBlocked(host: string, port: number): Promise<boolean> {
   try {
     const status = await networkStatus();
-    return (!host || host === status.facts.publicIp) && networkBlocked(status, null);
+    if (host !== status.facts.publicIp || !networkBlocked(status, null)) return false;
+    if (status.verdict.code === 'carrier') return true;
+    // Another port was closed, maybe before the router was set right: ask for the one this node gets.
+    return (await checkOwnPort(port)).state === 'closed';
   } catch (err) {
     log.warn('network not read before the deploy', { err: (err as Error).message });
     return false;
@@ -845,8 +857,10 @@ async function usersBlocked(host?: string): Promise<boolean> {
 async function publicAddressAnswers(fromHere: boolean, host: string, port: number, tlsSha256?: string): Promise<boolean | undefined> {
   try {
     if (fromHere) return (await nodePageLoads(host, port, undefined, tlsSha256)) || (await nodePageLoads(host, port, 15_000, tlsSha256));
-    const outside = await checkOwnPort(port);
-    return outside.host !== host || outside.state === 'unknown' ? undefined : outside.state === 'open';
+    const own = host === (await networkStatus()).facts.publicIp;
+    // A name or another address the user typed: the node runs by now, so it answers there or it does not.
+    const outside = own ? await checkOwnPort(port) : await checkFromOutside(host, port, false);
+    return outside.state === 'unknown' ? undefined : outside.state === 'open';
   } catch (err) {
     log.warn('node address not checked', { host, port, err: (err as Error).message });
     return undefined;

@@ -204,12 +204,20 @@ export interface RunRemoteOptions {
   stdin?: string;
 }
 
+export interface RemoteResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  /** The connection broke before the command ended: nothing is known about what it did. */
+  lost?: true;
+}
+
 export function runRemote(
   client: Client,
   command: string,
   onData?: (chunk: string) => void,
   stdinOrOpts?: string | RunRemoteOptions,
-): Promise<{ code: number; stdout: string; stderr: string }> {
+): Promise<RemoteResult> {
   const opts: RunRemoteOptions =
     typeof stdinOrOpts === 'string'
       ? { stdin: stdinOrOpts }
@@ -225,10 +233,10 @@ export function runRemote(
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
     };
-    const finish = (code: number) => {
+    const finish = (code: number, lost = false) => {
       if (settled) return;
       cleanup();
-      resolve({ code, stdout, stderr });
+      resolve({ code, stdout, stderr, ...(lost ? { lost } : {}) });
     };
     const tryClose = (stream?: ClientChannel) => {
       try {
@@ -262,7 +270,7 @@ export function runRemote(
         if (settled) return tryClose(stream);
         channel = stream;
         stream
-          .on('close', (code: number) => finish(code ?? 255))
+          .on('close', (code?: number | null, signal?: string) => finish(code ?? 255, code == null && !signal))
           .on('data', (chunk: Buffer) => {
             if (settled) return;
             const text = chunk.toString('utf8');
@@ -287,6 +295,10 @@ export function runRemote(
   });
 }
 
+const UPLOAD_LIMIT_MS = 60_000;
+/** 20 KB/s: slower than this is a stalled server, not a slow one. */
+const UPLOAD_MIN_BYTES_PER_MS = 20;
+
 /**
  * SFTP upload. Each call opens its own SFTP session (an SSH channel) and MUST
  * end it: sshd caps channels per connection (MaxSessions, default 10), and a
@@ -295,12 +307,22 @@ export function runRemote(
  */
 async function uploadBytes(client: Client, remotePath: string, content: Buffer, mode: number): Promise<void> {
   await new Promise<void>((resolve, reject) => {
+    let late = false;
+    // Without a limit a server that stalled here held its caller, and the job that checks every node, for good.
+    const limitMs = UPLOAD_LIMIT_MS + content.length / UPLOAD_MIN_BYTES_PER_MS;
+    const timer = setTimeout(() => {
+      late = true;
+      reject(new Error(`The server stopped taking the upload of ${remotePath} (no end in ${Math.round(limitMs / 1000)} s).`));
+    }, limitMs);
     client.sftp((err, sftp) => {
       if (err) {
+        clearTimeout(timer);
         reject(err);
         return;
       }
+      if (late) return void sftp.end();
       const done = (e?: Error) => {
+        clearTimeout(timer);
         try {
           sftp.end();
         } catch (endErr) {

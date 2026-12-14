@@ -3,6 +3,7 @@
  * Smoke test on the real system (CI runs it on both kinds of Mac; it also runs on Windows).
  *
  *   npm run build && npx electron-builder --mac --dir --arm64 && npm run test:smoke
+ *   SMOKE_APP=/Applications/<name>.app npm run test:smoke     the installed copy instead of the one in release/
  *
  *   1. Electron loads the database module and the system key store works.
  *   2. macOS only: the signature is whole and the app names macOS 13 as its minimum.
@@ -48,12 +49,16 @@ function checkRuntime() {
 
 // ─── Packaged app ───
 function packagedApp() {
+  if (process.env.SMOKE_APP) return inBundle(process.env.SMOKE_APP);
   const arm = process.arch === 'arm64';
   const folder = MAC ? (arm ? 'mac-arm64' : 'mac') : arm ? 'win-arm64-unpacked' : 'win-unpacked';
   const base = path.join(ROOT, 'release', folder);
   if (!existsSync(base)) throw new Error(`no packaged app in ${base}; run electron-builder --dir first`);
   if (!MAC) return { exe: path.join(base, 'Sentinel Node Manager Solana.exe') };
-  const bundle = path.join(base, readdirSync(base).find((f) => f.endsWith('.app')));
+  return inBundle(path.join(base, readdirSync(base).find((f) => f.endsWith('.app'))));
+}
+
+function inBundle(bundle) {
   const bin = path.join(bundle, 'Contents/MacOS');
   return { bundle, exe: path.join(bin, readdirSync(bin)[0]) };
 }

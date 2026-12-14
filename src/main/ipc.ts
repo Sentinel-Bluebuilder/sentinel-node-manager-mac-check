@@ -59,7 +59,7 @@ import { paymentsQuery, readPayments } from './services/payments';
 import { verifyReceipts } from './services/receipt-verification';
 import { readSubscriptions } from './services/subscriptions';
 import { exportEarningsTable } from './services/earnings-export';
-import { emptyEarningsSummary, earningsExport, earningsQuery, earningsRange, readEarnings, readEarningsMonths, readEarningsNodes, readPayouts } from './services/earnings';
+import { emptyEarningsSummary, earningsExport, earningsQuery, earningsRange, readEarnings, readEarningsMonths, readEarningsNodes, readPayouts, readReceiptFees } from './services/earnings';
 import { publishNodeSpecs } from './services/node-specs';
 import {
   startDeploy,
@@ -380,6 +380,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.EARNINGS_MONTHS, (_e,nodeId?: unknown) => walletRead(() => readEarningsMonths(earningsQuery({range:"all",nodeId}).nodeId), () => []));
   ipcMain.handle(IPC.EARNINGS_PAYMENTS, (_e, q: unknown, endAt?: unknown) =>
     walletRead(() => readPayments(paymentsQuery(q), reportEnd(endAt)), () => ({ rows: [], total: 0 })));
+  ipcMain.handle(IPC.EARNINGS_FEES, (_e, q: unknown, endAt: unknown) => {
+    const query = earningsQuery(q);
+    const end = reportEnd(endAt);
+    return walletRead(() => readReceiptFees(query, end), () => null);
+  });
   ipcMain.handle(IPC.EARNINGS_VERIFY_RECEIPTS, ({ sender }, q: unknown, endAt: unknown, request: unknown, expectedWallet: unknown) => {
     const id = vUUID(request, 'receipt check');
     const query = earningsQuery(q);
