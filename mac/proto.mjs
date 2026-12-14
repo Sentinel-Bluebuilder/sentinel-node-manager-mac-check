@@ -258,7 +258,7 @@ async function deployNode() {
     (await docker('network', 'inspect', 'bridge')).text,
   ].join('\n=====\n'));
 
-  const j = await must(`deploy.start --target local --moniker mac-proto --gb 0.002 --hr 0.001 --lease 0.001 --protocols ${PROTOCOLS.join(',')} --port 26000`, 120_000);
+  const j = await must(`deploy.start --target local --moniker mac-proto --gb 0.002 --hr 0.001 --lease 0.001 --protocols ${PROTOCOLS.join(',')} --port 26000 --skip-port-check`, 120_000);
   let st;
   for (let i = 0; i < 48; i += 1) {
     st = await must(`deploy.status ${j.jobId}`);
