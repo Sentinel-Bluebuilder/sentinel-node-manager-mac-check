@@ -40,7 +40,8 @@ jobs:
           [ -f "$D/settings-store.json" ] || echo '{"AutoStart":false,"DisplayedOnboarding":true,"AnalyticsEnabled":false,"OpenUIOnStartupDisabled":true}' > "$D/settings-store.json"
           open -a Docker
           command -v docker || { echo /Applications/Docker.app/Contents/Resources/bin >> "$GITHUB_PATH"; export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"; }
-          until docker info > /dev/null 2>&1; do sleep 3; done
+          up() { for i in $(seq 1 60); do perl -e 'alarm 10; exec @ARGV' docker info > /dev/null 2>&1 && return 0; sleep 3; done; return 1; }
+          up || { echo 'Docker did not start in time; starting it again'; pkill -f Docker.app || true; sleep 5; open -a Docker; up; }
           docker version --format '{{.Server.Platform.Name}} {{.Server.Version}}'
           wait "$BUILD" || { tail -40 "$RUNNER_TEMP/build.log"; exit 1; }
       - name: Keys and app start
