@@ -1,0 +1,52 @@
+name: Mac check
+
+# Every change to the app: build it on both kinds of Mac, open it, check the database and the key store.
+# Docker and nodes are not covered (GitHub's Apple silicon machines cannot run Docker).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'memory/**', '**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Apple silicon, os: macos-latest, arch: arm64 }
+          - { name: Intel, os: macos-15-intel, arch: x64 }
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      SMOKE_DIR: ${{ github.workspace }}/smoke-out
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx --no-install install-electron --no
+      - run: npm run build
+      - run: npx --no-install electron-builder --mac --dir --${{ matrix.arch }} --publish never
+      - run: npm run test:smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.arch }}
+          path: |
+            smoke-out/*.png
+            smoke-out/*.log
+            smoke-out/*.json
+          if-no-files-found: ignore
+          retention-days: 7

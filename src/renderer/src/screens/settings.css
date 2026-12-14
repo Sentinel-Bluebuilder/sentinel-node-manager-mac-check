@@ -1,0 +1,71 @@
+.settings-page {
+  container-type: inline-size;
+  min-width: 0;
+  gap: 16px;
+}
+.settings-nav {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: clamp(16px, 3.2cqi, 40px);
+  border-bottom: 1px solid var(--border-hover);
+}
+.settings-nav button {
+  min-height: 36px;
+  padding: 4px 0 9px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.settings-nav button:hover, .settings-nav button[aria-pressed="true"] { color: var(--text); }
+.settings-nav button[aria-pressed="true"] { border-color: currentColor; font-weight: 500; }
+.settings-panel:not([hidden]) { display: grid; gap: 14px; }
+.settings-panel .card-header, .settings-panel .sy-set,
+.settings-panel .sy-set-block, .settings-panel .card-body { padding-inline: 20px; }
+.settings-panel .sy-head-main .material-symbols-outlined { color: var(--text-dim); }
+.settings-panel .sy-set { min-height: 58px; }
+.settings-panel .sy-set-main .sy-caption { max-width: 66ch; }
+.settings-panel .settings-path { grid-template-columns: minmax(0, 1fr) minmax(190px, 42%); }
+.settings-panel .sy-rpc-usage { grid-column: 2 / 4; grid-row: 2; padding-bottom: 4px; }
+.settings-old-rpc { color: var(--yellow); }
+.settings-refused { color: var(--red); font-size: 13px; overflow-wrap: anywhere; }
+.settings-validation {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  color: var(--yellow); font-size: 13px;
+}
+.settings-server-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 4px;
+}
+.settings-host-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(78px, .45fr);
+  gap: 12px;
+}
+.settings-server-form label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.settings-auth { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-dim); }
+.settings-server-form textarea { resize: vertical; min-height: 60px; }
+.settings-server-form > .btn { justify-self: end; min-width: 86px; }
+.settings-panel .card-body > .sy-mono, .settings-panel .sy-mono { overflow-wrap: anywhere; }
+@container (max-width: 620px) {
+  .settings-panel .card-header, .settings-panel .sy-set,
+  .settings-panel .sy-set-block, .settings-panel .card-body { padding-inline: 14px; }
+  .settings-panel .settings-path { grid-template-columns: minmax(0, 1fr); }
+  .settings-panel .sy-rpc { grid-template-columns: 84px minmax(0, 1fr) 28px; }
+  .settings-panel .sy-rpc-note { grid-column: 2; grid-row: 2; white-space: normal; overflow-wrap: anywhere; }
+  .settings-panel .sy-rpc-note:empty { display: none; }
+  .settings-panel .sy-rpc button { grid-column: 3; grid-row: 1; }
+  .settings-panel .sy-rpc-usage { grid-column: 2; grid-row: 3; }
+}
+@container (max-width: 480px) {
+  .settings-panel .sy-set:has(.sy-seg) { grid-template-columns: minmax(0, 1fr); }
+  .settings-host-fields { grid-template-columns: minmax(0, 1fr) 80px; }
+  .settings-host-fields label:first-child { grid-column: 1 / -1; }
+}
